@@ -1,0 +1,10 @@
+name = "anti-fraud-circle"
+version = "0.1.0"
+description = "Anti-Fraud Circle miner and watcher sidecars. Separate processes. Bitcoin Core-compatible RPC."
+author = "Anti-Fraud Circle contributors"
+entry_point = "afc-miner"
+
+capabilities = [
+    "read_mempool",
+    "subscribe_events",
+]

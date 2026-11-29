@@ -1,0 +1,21 @@
+[package]
+name = "afc-cli"
+version = "0.1.0"
+edition = { workspace = true }
+rust-version = { workspace = true }
+license = { workspace = true }
+description = "Anti-Fraud Circle registry and evidence CLI"
+publish = false
+
+[[bin]]
+name = "afc-cli"
+path = "src/main.rs"
+
+[dependencies]
+afc-core = { workspace = true }
+clap = { workspace = true }
+secp256k1 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+hex = { workspace = true }
+rand = { workspace = true }

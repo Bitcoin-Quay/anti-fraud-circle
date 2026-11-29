@@ -1,0 +1,55 @@
+services:
+  bitcoind-institution:
+    image: bitcoin/bitcoin:28.0
+    command:
+      - -printtoconsole
+      - -regtest=1
+      - -server=1
+      - -rpcuser=afc
+      - -rpcpassword=afc
+      - -rpcallowip=0.0.0.0/0
+      - -rpcbind=0.0.0.0
+      - -zmqpubrawtx=tcp://0.0.0.0:28332
+      - -zmqpubhashblock=tcp://0.0.0.0:28333
+    ports:
+      - "18443:18443"
+      - "28332:28332"
+    networks: [afc]
+
+  bitcoind-circle:
+    image: bitcoin/bitcoin:28.0
+    command:
+      - -printtoconsole
+      - -regtest=1
+      - -server=1
+      - -rpcuser=afc
+      - -rpcpassword=afc
+      - -rpcallowip=0.0.0.0/0
+      - -rpcbind=0.0.0.0
+    ports:
+      - "18444:18443"
+    networks: [afc]
+
+  bitcoind-outside:
+    image: bitcoin/bitcoin:28.0
+    command:
+      - -printtoconsole
+      - -regtest=1
+      - -server=1
+      - -rpcuser=afc
+      - -rpcpassword=afc
+      - -rpcallowip=0.0.0.0/0
+      - -rpcbind=0.0.0.0
+    ports:
+      - "18445:18443"
+    networks: [afc]
+
+  nostr-relay:
+    image: scsiblue/nostr-rs-relay:latest
+    ports:
+      - "8080:8080"
+    networks: [afc]
+
+networks:
+  afc:
+    driver: bridge

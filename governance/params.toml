@@ -1,0 +1,6 @@
+registration_confirmations = 6
+destination_change_delay = 144
+fee_anomaly_multiplier = 10.0
+bounty_rate = 0.01
+bounty_cap_sats = 100_000
+claim_maturity_depth = 100

@@ -1,0 +1,9 @@
+{
+  "description": "High fee on mature registration arms distress",
+  "spend_height": 200,
+  "registration_effective_height": 100,
+  "fee_sats": 2000000,
+  "median_feerate_sats_per_vb": 5,
+  "vsize": 250,
+  "expected": "Armed"
+}

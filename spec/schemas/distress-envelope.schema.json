@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DistressEnvelope",
+  "type": "object",
+  "required": [
+    "protocol_version",
+    "registry_snapshot_id",
+    "registration_record_id",
+    "offending_txids_hex",
+    "recovery_tx_hex",
+    "first_seen_height",
+    "institution_signature_hex"
+  ],
+  "properties": {
+    "protocol_version": { "type": "integer", "minimum": 1 },
+    "registry_snapshot_id": { "type": "string" },
+    "registration_record_id": { "type": "string" },
+    "offending_txids_hex": { "type": "array", "items": { "type": "string" } },
+    "recovery_tx_hex": { "type": "string" },
+    "first_seen_height": { "type": "integer", "minimum": 0 },
+    "institution_signature_hex": { "type": "string" }
+  },
+  "additionalProperties": false
+}

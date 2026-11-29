@@ -1,0 +1,9 @@
+/target/
+**/*.rs.bk
+.DS_Store
+.env
+harness/regtest-data/
+signet/data/
+*.log
+.idea/
+.vscode/

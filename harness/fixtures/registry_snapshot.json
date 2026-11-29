@@ -1,0 +1,18 @@
+{
+  "snapshot_id": "prealpha-1",
+  "chain_height": 250,
+  "records": [
+    {
+      "record_id": "cu-demo-1",
+      "member": { "pubkey_xonly_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      "outpoints": [{ "txid_hex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "vout": 0 }],
+      "recovery_address": "bcrt1qdemorecovery",
+      "effective_height": 100,
+      "signed_at": "2026-11-28T00:00:00Z",
+      "signature_hex": "demo"
+    }
+  ],
+  "content_hash_hex": "pending",
+  "steward_pubkey_xonly_hex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "steward_signature_hex": "demo"
+}

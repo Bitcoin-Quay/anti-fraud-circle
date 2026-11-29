@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/afc-core",
+    "crates/afc-node",
+    "crates/afc-transport",
+    "crates/afc-watch",
+    "crates/afc-miner",
+    "crates/afc-cli",
+    "tools/mock-custody",
+    "harness/scenario-runner",
+]
+default-members = [
+    "crates/afc-core",
+    "crates/afc-node",
+    "crates/afc-transport",
+    "crates/afc-watch",
+    "crates/afc-miner",
+    "crates/afc-cli",
+    "tools/mock-custody",
+    "harness/scenario-runner",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/gilrobertsiii/anti-fraud-circle"
+
+[workspace.dependencies]
+afc-core = { path = "crates/afc-core" }
+afc-node = { path = "crates/afc-node" }
+afc-transport = { path = "crates/afc-transport" }
+bitcoin = { version = "0.32", features = ["serde"] }
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+secp256k1 = { version = "0.29", features = ["rand", "serde", "global-context"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "fs"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+async-trait = "0.1"
+rand = "0.8"

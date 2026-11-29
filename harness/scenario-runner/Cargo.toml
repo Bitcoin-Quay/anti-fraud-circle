@@ -1,0 +1,15 @@
+[package]
+name = "scenario-runner"
+version = "0.1.0"
+edition = { workspace = true }
+rust-version = { workspace = true }
+license = { workspace = true }
+publish = false
+
+[[bin]]
+name = "scenario-runner"
+path = "src/main.rs"
+
+[dependencies]
+afc-core = { workspace = true }
+serde_json = { workspace = true }

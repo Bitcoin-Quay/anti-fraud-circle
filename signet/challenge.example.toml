@@ -1,0 +1,4 @@
+# Example custom signet parameters — generate keys outside this repo.
+name = "afc-round1"
+pow_limit = "00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+min_difficulty = false
