@@ -88,6 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let height = afc_node::get_block_count(&rpc).await.unwrap_or(0);
         let envelope = DistressEnvelope {
             protocol_version: 1,
+            network: net,
             registry_snapshot_id: snapshot.snapshot_id.clone(),
             registration_record_id: snapshot
                 .records

@@ -29,9 +29,11 @@ fn run_scenarios() -> Vec<String> {
 
     let params = CircleParams::default();
     let mut snap = RegistrySnapshot {
+        network: CircleNetwork::Regtest,
         snapshot_id: "snap-1".into(),
         chain_height: 200,
         records: vec![RegistrationRecord {
+            network: CircleNetwork::Regtest,
             record_id: "rec-1".into(),
             member: MemberIdentity {
                 pubkey_xonly_hex: "00".repeat(32),
@@ -53,6 +55,7 @@ fn run_scenarios() -> Vec<String> {
 
     let distress = DistressEnvelope {
         protocol_version: 1,
+        network: CircleNetwork::Regtest,
         registry_snapshot_id: snap.snapshot_id.clone(),
         registration_record_id: "rec-1".into(),
         offending_txids_hex: vec!["bb".repeat(32)],

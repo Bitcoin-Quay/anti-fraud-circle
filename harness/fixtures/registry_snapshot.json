@@ -1,8 +1,10 @@
 {
+  "network": "regtest",
   "snapshot_id": "prealpha-1",
   "chain_height": 250,
   "records": [
     {
+      "network": "regtest",
       "record_id": "cu-demo-1",
       "member": { "pubkey_xonly_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
       "outpoints": [{ "txid_hex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "vout": 0 }],
