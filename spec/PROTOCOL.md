@@ -74,6 +74,13 @@ Fee checks use whole satoshis. `fee_anomaly_multiplier` is a decimal of at least
 
 `return = fee - normal_fee - bounty(capped) - return_tx_fee` unless miner Altruist mode (miner pays return fee).
 
+A claim is computed only for a recovery transaction that the miner's own node holds: its broadcast succeeded, or it was already in that mempool. Registration does not prove who owns a coin, so a refused broadcast ends the claim. `fee` is the recovery fee from trigger check 10, without any priority the miner gave it.
+
 ## Portability
 
-Sidecars use Bitcoin Core JSON-RPC (`prioritisetransaction`, `getrawmempool`, `sendrawtransaction`, `getblocktemplate`). ZMQ is optional; polling is supported.
+Sidecars poll Bitcoin Core JSON-RPC, version 24 or later. They refuse a node on another chain than their own.
+
+- Watcher: `getblockchaininfo`, `getblockcount`, `gettxspendingprevout`.
+- Miner: `getblockchaininfo`, `getblockcount`, `getrawtransaction`, `gettxout`, `estimatesmartfee`, `getmempoolinfo`, `getmempoolentry`, `prioritisetransaction`, `sendrawtransaction`, `getblocktemplate`.
+
+The miner calls `prioritisetransaction` before `sendrawtransaction`, because the node counts the priority when it decides on a replacement. It sets `maxfeerate` to 0: the default limit would refuse a recovery that pays a large fee.

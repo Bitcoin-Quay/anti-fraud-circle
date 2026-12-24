@@ -209,7 +209,7 @@ fn is_registered(record: &RegistrationRecord, outpoint: &OutPoint) -> bool {
         .any(|registered| registered.matches(&txid_hex, outpoint.vout))
 }
 
-fn decode_recovery(tx_hex: &str) -> Result<Transaction, TriggerVerdict> {
+pub fn decode_recovery(tx_hex: &str) -> Result<Transaction, TriggerVerdict> {
     let bytes = hex::decode(tx_hex).map_err(|_| TriggerVerdict::RecoveryTxUndecodable)?;
     // Also refuses bytes left over after the transaction.
     consensus::deserialize(&bytes).map_err(|_| TriggerVerdict::RecoveryTxUndecodable)
@@ -263,7 +263,8 @@ fn check_recovery_outputs(
     Ok(())
 }
 
-fn recovery_fee(
+/// The fee the recovery pays, in satoshis. `prevouts` must come from a node.
+pub fn recovery_fee(
     recovery: &Transaction,
     prevouts: &HashMap<OutPoint, TxOut>,
 ) -> Result<u64, TriggerVerdict> {

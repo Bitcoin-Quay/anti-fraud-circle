@@ -7,6 +7,10 @@ license = { workspace = true }
 description = "Bitcoin Core-compatible RPC client and watcher"
 publish = false
 
+[features]
+# A node that answers from a table, for tests of crates that use this one.
+test-support = []
+
 [dependencies]
 afc-core = { workspace = true }
 bitcoin = { workspace = true }
@@ -14,6 +18,9 @@ reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
 tracing = { workspace = true }
 async-trait = { workspace = true }
+
+[dev-dependencies]
+afc-core = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true }

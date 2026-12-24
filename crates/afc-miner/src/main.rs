@@ -1,14 +1,21 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use afc_core::{
-    compute_claim, evaluate_trigger, load_params_toml, CircleNetwork, DistressEnvelope, EvidenceLog,
-    RegistrySnapshot,
+    AuthorizedSpendManifest, CircleNetwork, DistressEnvelope, EvidenceLog, RegistrySnapshot,
+    load_params_toml,
 };
-use afc_node::{HttpNodeRpc, RpcConfig, prioritize_transaction, send_raw_transaction};
+use afc_node::rpc::check_chain;
+use afc_node::{HttpNodeRpc, RpcConfig};
 use afc_transport::{DistressTransport, InMemoryTransport, NostrRelayConfig, NostrTransport};
 use clap::Parser;
-use serde::Serialize;
-use tracing::{info, warn};
+use tokio::fs;
+use tokio::sync::broadcast::error::RecvError;
+use tracing::{error, info, warn};
+use tracing_subscriber::filter::{EnvFilter, LevelFilter};
+
+use crate::flow::{MinerConfig, Outcome, TEMPLATE_CHECK_INTERVAL, handle_distress};
+
+mod flow;
 
 #[derive(Parser)]
 #[command(name = "afc-miner", about = "Anti-Fraud Circle miner sidecar")]
@@ -23,105 +30,145 @@ struct Cli {
     rpc_password: String,
     #[arg(long)]
     registry_snapshot: PathBuf,
+    /// The steward's x-only public key, in hex. Get it from the steward
+    /// directly, not from the snapshot.
+    #[arg(long)]
+    steward_pubkey: String,
+    /// Txids that never count as theft.
+    #[arg(long)]
+    authorized_manifest: Option<PathBuf>,
     #[arg(long, default_value = "governance/params.toml")]
     params: PathBuf,
+    /// Fee, in satoshis, that the node adds on paper to a recovery transaction.
+    #[arg(long, default_value_t = 1_000_000)]
+    priority_delta_sats: u32,
     #[arg(long)]
     altruist: bool,
+    /// Where to write the evidence log. The file must not exist yet.
+    #[arg(long)]
+    evidence_log: PathBuf,
+    /// Handle the distress message in this JSON file and exit.
+    #[arg(long)]
+    distress: Option<PathBuf>,
     #[arg(long)]
     nostr_relay: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct ReturnPsbtStub {
-    note: &'static str,
-    destination: String,
-    amount_sats: u64,
-    unsigned: bool,
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(
+            EnvFilter::builder()
+                .with_default_directive(LevelFilter::INFO.into())
+                .from_env_lossy(),
+        )
         .init();
     let cli = Cli::parse();
-    let net = CircleNetwork::parse(&cli.network)?;
-    net.assert_pre_alpha()?;
+    let network = CircleNetwork::parse(&cli.network)?;
+    network.assert_pre_alpha()?;
 
-    let params = load_params_toml(
-        &tokio::fs::read_to_string(&cli.params)
-            .await
-            .unwrap_or_default(),
-    )
-    .unwrap_or_default();
-
-    let snapshot: RegistrySnapshot =
-        serde_json::from_str(&tokio::fs::read_to_string(&cli.registry_snapshot).await?)?;
-
-    let transport: Box<dyn DistressTransport> = if let Some(url) = cli.nostr_relay {
-        Box::new(NostrTransport::new(NostrRelayConfig { ws_url: url }))
-    } else {
-        Box::new(InMemoryTransport::new(64))
+    let params = load_params_toml(&read(&cli.params).await?)?;
+    let authorized = match &cli.authorized_manifest {
+        Some(path) => serde_json::from_str(&read(path).await?)?,
+        None => AuthorizedSpendManifest::default(),
     };
+    let snapshot: RegistrySnapshot = serde_json::from_str(&read(&cli.registry_snapshot).await?)?;
+    snapshot.verify(&cli.steward_pubkey)?;
 
     let rpc = HttpNodeRpc::new(RpcConfig {
         url: cli.rpc_url,
         user: cli.rpc_user,
         password: cli.rpc_password,
     });
+    check_chain(&rpc, network).await?;
 
+    if fs::try_exists(&cli.evidence_log).await? {
+        return Err(format!("{} already exists", cli.evidence_log.display()).into());
+    }
     let mut evidence = EvidenceLog::new();
+    save(&cli.evidence_log, &evidence).await?;
 
-    if let Ok(raw) = std::env::var("AFC_DEMO_DISTRESS_JSON") {
-        let envelope: DistressEnvelope = serde_json::from_str(&raw)?;
-        let height = afc_node::get_block_count(&rpc).await.unwrap_or(0);
-        let verdict = evaluate_trigger(
-            &snapshot,
-            &envelope,
-            height,
-            2_000_000,
-            20,
-            250,
-            &params,
-            None,
-        );
-        if !matches!(verdict, afc_core::TriggerVerdict::Armed) {
-            warn!(?verdict, "rejecting distress");
-            evidence.append(
-                "now",
-                "miner",
-                "distress.rejected",
-                serde_json::json!({ "verdict": format!("{:?}", verdict) }),
-            );
-            return Ok(());
-        }
-        let _ = send_raw_transaction(&rpc, &envelope.recovery_tx_hex).await;
-        let recovery_txid = "pending";
-        let _ = prioritize_transaction(&rpc, recovery_txid, 1_000_000).await;
-        evidence.append(
-            "now",
-            "miner",
-            "priority.set",
-            serde_json::json!({ "txid": recovery_txid, "delta": 1_000_000 }),
-        );
+    let config = MinerConfig {
+        network,
+        trusted_steward_xonly_hex: cli.steward_pubkey,
+        params,
+        authorized,
+        priority_delta_sats: cli.priority_delta_sats,
+        altruist: cli.altruist,
+        template_check_interval: TEMPLATE_CHECK_INTERVAL,
+    };
 
-        if let Some(record) = snapshot.find_record(&envelope.registration_record_id) {
-            let claim = compute_claim(2_000_000, 500, 300, &params, cli.altruist);
-            let stub = ReturnPsbtStub {
-                note: "unsigned PSBT placeholder — operator signs outside afc-miner",
-                destination: record.recovery_address.clone(),
-                amount_sats: claim.return_to_institution_sats,
-                unsigned: true,
-            };
-            info!(?stub, "return PSBT stub emitted");
-            evidence.append("now", "miner", "claim.psbt_stub", serde_json::to_value(stub)?);
-        }
-    } else {
-        let mut sub = transport.subscribe().await?;
-        info!("listening for distress (pre-alpha harness uses AFC_DEMO_DISTRESS_JSON)");
-        let _ = &mut sub;
+    if let Some(path) = &cli.distress {
+        let distress: DistressEnvelope = serde_json::from_str(&read(path).await?)?;
+        let result = handle_distress(&rpc, &config, &snapshot, &distress, &mut evidence).await;
+        save(&cli.evidence_log, &evidence).await?;
+        report(&result?);
+        return Ok(());
     }
 
-    assert!(evidence.verify_chain() || evidence.events().is_empty());
+    let transport: Box<dyn DistressTransport> = match cli.nostr_relay {
+        Some(ws_url) => Box::new(NostrTransport::new(NostrRelayConfig { ws_url })),
+        None => Box::new(InMemoryTransport::new(64)),
+    };
+    let mut messages = transport.subscribe().await?;
+    warn!("no relay is wired up yet, so no distress can arrive here: use --distress");
+    loop {
+        let message = match messages.recv().await {
+            Ok(message) => message,
+            Err(RecvError::Lagged(missed)) => {
+                error!(missed, "distress messages were lost");
+                continue;
+            }
+            Err(RecvError::Closed) => return Err("the distress transport closed".into()),
+        };
+        let distress: DistressEnvelope = match serde_json::from_slice(&message) {
+            Ok(distress) => distress,
+            Err(error) => {
+                warn!(%error, "malformed distress ignored");
+                continue;
+            }
+        };
+        match handle_distress(&rpc, &config, &snapshot, &distress, &mut evidence).await {
+            Ok(outcome) => report(&outcome),
+            Err(error) => error!(%error, "distress could not be handled"),
+        }
+        if let Err(error) = save(&cli.evidence_log, &evidence).await {
+            error!(%error, "evidence log not written");
+        }
+    }
+}
+
+fn report(outcome: &Outcome) {
+    match outcome {
+        Outcome::Rejected(verdict) => warn!(?verdict, "distress rejected"),
+        Outcome::BroadcastFailed {
+            recovery_txid,
+            error,
+        } => error!(%recovery_txid, %error, "the node refused the recovery, no claim made"),
+        Outcome::Accepted {
+            recovery_txid,
+            in_template: true,
+            claim,
+        } => info!(%recovery_txid, ?claim, "recovery is in the block template"),
+        Outcome::Accepted {
+            recovery_txid,
+            in_template: false,
+            claim,
+        } => warn!(
+            %recovery_txid,
+            ?claim,
+            "the node holds the recovery, but it was not seen in the block template"
+        ),
+    }
+}
+
+async fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path)
+        .await
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+async fn save(path: &Path, evidence: &EvidenceLog) -> Result<(), Box<dyn std::error::Error>> {
+    fs::write(path, serde_json::to_string_pretty(evidence.events())?).await?;
     Ok(())
 }

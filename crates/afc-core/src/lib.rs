@@ -21,4 +21,7 @@ pub use network::{CircleNetwork, NetworkError};
 pub use params::{CircleParams, load_params_toml};
 pub use registry::{OutpointRef, RegistrationRecord, RegistrySnapshot, destination_change_allowed};
 pub use signing::{PROTOCOL_VERSION, SigningError, tagged_hash};
-pub use trigger::{TriggerInput, TriggerVerdict, evaluate_trigger, normal_fee_estimate};
+pub use trigger::{
+    TriggerInput, TriggerVerdict, decode_recovery, evaluate_trigger, normal_fee_estimate,
+    recovery_fee,
+};
