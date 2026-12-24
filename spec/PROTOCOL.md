@@ -55,13 +55,18 @@ The operator's own network MUST equal the snapshot's network.
 
 A Circle miner sidecar acts on a distress message only if every check passes. Anything missing or malformed is a rejection.
 
+What the checks compare the distress with comes from the operator, not from the message:
+
+- The snapshot MUST be the operator's own current one, never one supplied with a distress. An old snapshot still verifies, but may hold a registration that has since changed.
+- The offending transactions and the outputs that the recovery spends MUST be read from the operator's node. Those outputs are read without the mempool, where the theft has already spent them.
+
 1. The snapshot and the distress are both for the network the operator runs on, and the protocol version is supported.
 2. The snapshot verifies against the operator's configured steward key, and its id equals `registry_snapshot_id`.
 3. The snapshot holds the record named in the distress, and the distress verifies against it.
-4. The offending transactions the sidecar holds are exactly those in `offending_txids_hex`, and at least one spends a registered outpoint of that record.
-5. The recovery transaction decodes with no bytes left over. Every input is a registered outpoint of that record, none is repeated, and at least one is also spent by an offending transaction.
-6. `recovery_address` is valid on this network, and every recovery output pays it or is a zero-value OP_RETURN. A recovery may give everything to fees.
-7. The output spent by each recovery input is known from a node. Values are never taken from a message.
+4. The offending transactions the sidecar holds are exactly those in `offending_txids_hex`, and every one of them spends a registered outpoint of that record. The recovery transaction is not among them.
+5. The recovery transaction decodes with no bytes left over. Every input is a registered outpoint of that record and has a script signature or a witness, none is repeated, and at least one is also spent by an offending transaction.
+6. `recovery_address` is valid on this network. The recovery has at least one output, and every output pays it or is a zero-value OP_RETURN. A recovery may give everything to fees.
+7. The output spent by each recovery input is known from the operator's node. Values are never taken from a message.
 8. No offending transaction is in the operator's `AuthorizedSpendManifest`.
 9. The spend height is at least `effective_height + registration_confirmations`.
 10. The recovery fee, which is the sum of its spent outputs minus the sum of its outputs, exceeds `median_feerate * vsize * fee_anomaly_multiplier`. `vsize` is that of the recovery transaction. A threshold of zero is a rejection, because it means there is no feerate.

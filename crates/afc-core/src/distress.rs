@@ -77,6 +77,8 @@ mod tests {
     use super::*;
     use crate::test_support::{MEMBER, secret_key, signed_distress, signed_record};
 
+    type Edit = fn(&mut DistressEnvelope);
+
     #[test]
     fn signing_hash_known_answer() {
         let envelope = DistressEnvelope {
@@ -117,7 +119,7 @@ mod tests {
         assert_eq!(resigned.signing_hash(), envelope.signing_hash());
         assert!(resigned.verify(&record).is_err());
 
-        let edits: [fn(&mut DistressEnvelope); 5] = [
+        let edits: [Edit; 5] = [
             |e| e.registry_snapshot_id.push('x'),
             |e| e.offending_txids_hex[0] = "bb".repeat(32),
             |e| e.offending_txids_hex.push("bb".repeat(32)),
@@ -171,7 +173,7 @@ mod tests {
     #[test]
     fn malformed_fields_rejected_even_when_signed() {
         let record = signed_record("rec-1");
-        let edits: [(fn(&mut DistressEnvelope), SigningError); 5] = [
+        let edits: [(Edit, SigningError); 5] = [
             (
                 |e| e.protocol_version = 2,
                 SigningError::UnsupportedVersion(2),

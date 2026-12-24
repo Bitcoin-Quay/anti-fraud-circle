@@ -15,19 +15,25 @@ use crate::params::CircleParams;
 use crate::registry::{RegistrationRecord, RegistrySnapshot};
 use crate::signing::{PROTOCOL_VERSION, SigningError};
 
-/// What [`evaluate_trigger`] looks at. Only `snapshot` and `distress` may come
-/// from other parties; the rest is the operator's configuration or its node.
+/// What [`evaluate_trigger`] looks at. Only `distress` may come from the member
+/// who asks for help; the rest is the operator's configuration or its node.
 #[derive(Debug, Clone, Copy)]
 pub struct TriggerInput<'a> {
+    /// The operator's own current snapshot, never one supplied with a distress.
+    /// An old snapshot passes every check here, but may hold a registration
+    /// that has since changed.
     pub snapshot: &'a RegistrySnapshot,
     /// Steward key from the operator's configuration, never from the snapshot.
     pub trusted_steward_xonly_hex: &'a str,
     pub expected_network: CircleNetwork,
     pub distress: &'a DistressEnvelope,
-    /// The transactions named in `distress.offending_txids_hex`, in any order.
+    /// The transactions named in `distress.offending_txids_hex`, in any order,
+    /// read from the operator's node. Whether they exist is not checked here.
     pub offending_txs: &'a [Transaction],
-    /// Outputs spent by the recovery transaction, read from a node. Values
-    /// claimed in a message must not be used: they decide the fee.
+    /// Outputs spent by the recovery transaction, read from the operator's
+    /// node. Values claimed in a message must not be used: they decide the
+    /// fee. Read them without the mempool, where the theft has already spent
+    /// them.
     pub prevouts: &'a HashMap<OutPoint, TxOut>,
     pub spend_height: u64,
     /// Round a fractional feerate up. Zero means "no estimate" and is refused.
@@ -54,15 +60,20 @@ pub enum TriggerVerdict {
     DistressInvalid(SigningError),
     /// The supplied transactions are not exactly the ones the distress names.
     OffendingTxMismatch,
-    /// No offending transaction spends an outpoint of the record.
+    /// An offending transaction spends no outpoint of the record.
     NoRegisteredOutpointSpent,
     RecoveryTxUndecodable,
+    /// The distress names the recovery itself as an offending transaction.
+    RecoveryIsOffending,
     RecoveryInputNotRegistered(OutPoint),
     RecoveryInputRepeated(OutPoint),
+    /// This recovery input has neither a script signature nor a witness.
+    RecoveryInputUnsigned(OutPoint),
     /// The recovery spends nothing that an offending transaction spends.
     RecoveryNotConflicting,
     /// The registered recovery address is not an address on this network.
     RecoveryAddressInvalid,
+    RecoveryHasNoOutputs,
     /// This recovery output is neither the registered address nor a zero-value
     /// OP_RETURN.
     RecoveryPaysElsewhere {
@@ -87,8 +98,8 @@ pub enum TriggerVerdict {
 
 /// Runs every trigger check and returns the first that fails, or `Armed`.
 ///
-/// Scripts and witnesses are not executed here. The node does that when it is
-/// given the recovery transaction.
+/// Scripts and witnesses are not executed here, only seen to be present. The
+/// node checks them when it is given the recovery transaction.
 pub fn evaluate_trigger(input: &TriggerInput<'_>) -> TriggerVerdict {
     match check_trigger(input) {
         Ok(()) => TriggerVerdict::Armed,
@@ -133,6 +144,11 @@ fn check_trigger(input: &TriggerInput<'_>) -> Result<(), TriggerVerdict> {
     let contested = contested_outpoints(input, record, &offending_txids)?;
 
     let recovery = decode_recovery(&distress.recovery_tx_hex)?;
+    // The recovery spends registered coins too, so without this check it could
+    // stand in for the theft it answers.
+    if offending_txids.contains(&recovery.compute_txid().to_string()) {
+        return Err(TriggerVerdict::RecoveryIsOffending);
+    }
     check_recovery_inputs(&recovery, record, &contested)?;
     check_recovery_outputs(&recovery, record, input.expected_network)?;
     let fee_sats = recovery_fee(&recovery, input.prevouts)?;
@@ -172,7 +188,8 @@ fn check_trigger(input: &TriggerInput<'_>) -> Result<(), TriggerVerdict> {
     Ok(())
 }
 
-/// The record's outpoints that the offending transactions spend.
+/// The record's outpoints that the offending transactions spend. Each of the
+/// transactions must spend at least one.
 fn contested_outpoints(
     input: &TriggerInput<'_>,
     record: &RegistrationRecord,
@@ -188,15 +205,18 @@ fn contested_outpoints(
         return Err(TriggerVerdict::OffendingTxMismatch);
     }
 
-    let contested: HashSet<OutPoint> = input
-        .offending_txs
-        .iter()
-        .flat_map(|tx| &tx.input)
-        .map(|txin| txin.previous_output)
-        .filter(|outpoint| is_registered(record, outpoint))
-        .collect();
-    if contested.is_empty() {
-        return Err(TriggerVerdict::NoRegisteredOutpointSpent);
+    let mut contested = HashSet::new();
+    for tx in input.offending_txs {
+        let mut spends_registered = false;
+        for txin in &tx.input {
+            if is_registered(record, &txin.previous_output) {
+                contested.insert(txin.previous_output);
+                spends_registered = true;
+            }
+        }
+        if !spends_registered {
+            return Err(TriggerVerdict::NoRegisteredOutpointSpent);
+        }
     }
     Ok(contested)
 }
@@ -230,6 +250,9 @@ fn check_recovery_inputs(
         if !seen.insert(outpoint) {
             return Err(TriggerVerdict::RecoveryInputRepeated(outpoint));
         }
+        if txin.script_sig.is_empty() && txin.witness.is_empty() {
+            return Err(TriggerVerdict::RecoveryInputUnsigned(outpoint));
+        }
     }
     if seen.is_disjoint(contested) {
         return Err(TriggerVerdict::RecoveryNotConflicting);
@@ -254,6 +277,9 @@ fn check_recovery_outputs(
         .ok_or(TriggerVerdict::RecoveryAddressInvalid)?
         .script_pubkey();
 
+    if recovery.output.is_empty() {
+        return Err(TriggerVerdict::RecoveryHasNoOutputs);
+    }
     for (output_index, output) in recovery.output.iter().enumerate() {
         let burns_nothing = output.value == Amount::ZERO && output.script_pubkey.is_op_return();
         if output.script_pubkey != recovery_script && !burns_nothing {
@@ -306,7 +332,7 @@ pub fn normal_fee_estimate(median_feerate_sats_per_vb: u64, vsize: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use bitcoin::ScriptBuf;
+    use bitcoin::{ScriptBuf, Witness};
     use serde::Deserialize;
 
     use super::*;
@@ -318,6 +344,18 @@ mod tests {
     /// The usual theft, answered by the given recovery.
     fn with_recovery(inputs: &[OutPoint], outputs: Vec<TxOut>) -> TriggerCase {
         TriggerCase::with_txs(&theft(), &signed_spend(inputs, outputs))
+    }
+
+    /// The usual recovery, answering all of these transactions.
+    fn with_offending(offending: &[Transaction]) -> TriggerCase {
+        let mut case = TriggerCase::armed();
+        case.offending_txs = offending.to_vec();
+        case.distress.offending_txids_hex = offending
+            .iter()
+            .map(|tx| tx.compute_txid().to_string())
+            .collect();
+        case.distress.sign(&secret_key(MEMBER));
+        case
     }
 
     fn with_recovery_address(address: &str) -> TriggerCase {
@@ -430,6 +468,90 @@ mod tests {
         assert_eq!(
             TriggerCase::with_txs(&unrelated, &recovery()).evaluate(),
             TriggerVerdict::NoRegisteredOutpointSpent
+        );
+    }
+
+    #[test]
+    fn every_offending_transaction_must_spend_a_registered_outpoint() {
+        let stranger = signed_spend(&[coin(9)], vec![pay(THIEF, 9_999_000)]);
+        for order in [[theft(), stranger.clone()], [stranger, theft()]] {
+            assert_eq!(
+                with_offending(&order).evaluate(),
+                TriggerVerdict::NoRegisteredOutpointSpent
+            );
+        }
+
+        let second_theft = signed_spend(&[coin(1)], vec![pay(THIEF, 9_999_000)]);
+        assert_eq!(
+            with_offending(&[theft(), second_theft]).evaluate(),
+            TriggerVerdict::Armed
+        );
+        // One stolen coin is enough, whatever else the thief spends with it.
+        let mixed = signed_spend(&[coin(9), coin(0)], vec![pay(THIEF, 19_999_000)]);
+        assert_eq!(with_offending(&[mixed]).evaluate(), TriggerVerdict::Armed);
+    }
+
+    #[test]
+    fn recovery_is_not_its_own_theft() {
+        for offending in [vec![recovery()], vec![theft(), recovery()]] {
+            assert_eq!(
+                with_offending(&offending).evaluate(),
+                TriggerVerdict::RecoveryIsOffending
+            );
+        }
+
+        // Signatures are not part of a txid, so other ones change nothing.
+        let mut resigned = recovery();
+        resigned.input[0].witness = Witness::from_slice(&[[1]]);
+        assert_eq!(
+            with_offending(&[resigned]).evaluate(),
+            TriggerVerdict::RecoveryIsOffending
+        );
+    }
+
+    #[test]
+    fn unsigned_recovery_input_rejected() {
+        let both = || {
+            signed_spend(
+                &[coin(0), coin(1)],
+                vec![pay(RECOVERY, 8_000_000), op_return(0)],
+            )
+        };
+
+        let mut unsigned = both();
+        for txin in &mut unsigned.input {
+            txin.witness = Witness::new();
+        }
+        assert_eq!(
+            TriggerCase::with_txs(&theft(), &unsigned).evaluate(),
+            TriggerVerdict::RecoveryInputUnsigned(coin(0))
+        );
+
+        for index in [0, 1] {
+            let mut half_signed = both();
+            half_signed.input[index].witness = Witness::new();
+            let unsigned_coin = half_signed.input[index].previous_output;
+            assert_eq!(
+                TriggerCase::with_txs(&theft(), &half_signed).evaluate(),
+                TriggerVerdict::RecoveryInputUnsigned(unsigned_coin)
+            );
+        }
+
+        // An input from before segwit is signed in its script.
+        let mut legacy = both();
+        legacy.input[0].witness = Witness::new();
+        legacy.input[0].script_sig = ScriptBuf::from_bytes(vec![0x51]);
+        assert_eq!(
+            TriggerCase::with_txs(&theft(), &legacy).evaluate(),
+            TriggerVerdict::Armed
+        );
+    }
+
+    #[test]
+    fn recovery_without_outputs_rejected() {
+        assert_eq!(
+            with_recovery(&[coin(0)], vec![]).evaluate(),
+            TriggerVerdict::RecoveryHasNoOutputs
         );
     }
 

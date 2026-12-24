@@ -15,7 +15,7 @@ Membership is voluntary. Only coins registered before an incident are honored. T
 A return obligation arises only when all of the following are true:
 
 1. The spent outpoint appears on a current `RegistrySnapshot` with `effective_height` at least `registration_confirmations` before the spend.
-2. The spend fee exceeds `fee_anomaly_multiplier` times the normal fee estimate.
+2. The fee exceeds `fee_anomaly_multiplier` times the normal fee estimate. This applies to the recovery transaction's fee when a miner decides to act, and to the mined transaction's fee at claim time.
 3. A signed `DistressEnvelope` is received.
 
 ## Destination

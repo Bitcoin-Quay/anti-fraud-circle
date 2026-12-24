@@ -251,6 +251,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recovery_is_never_named_beside_a_theft() {
+        let other = signed_spend(&[coin(1)], vec![pay(THIEF, 1)]).compute_txid();
+        let distress = start(MEMBER, &ladder())
+            .expect("starts")
+            .check(
+                &node(Some(recovery().compute_txid()), Some(other)),
+                &AuthorizedSpendManifest::default(),
+            )
+            .await
+            .expect("node answers")
+            .expect("theft found");
+        assert_eq!(distress.offending_txids_hex, [other.to_string()]);
+    }
+
+    #[tokio::test]
     async fn node_failure_is_not_reported_as_quiet() {
         let watcher = start(MEMBER, &ladder()).expect("starts");
         // The mock refuses the question about coin 1.

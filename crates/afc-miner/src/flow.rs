@@ -448,7 +448,13 @@ mod tests {
         let mut too_young = TriggerCase::armed();
         too_young.spend_height = 105;
 
-        for case in [authorized, small_fee, too_young] {
+        let self_named = TriggerCase::with_txs(&recovery(), &recovery());
+
+        let mut unsigned_tx = recovery();
+        unsigned_tx.input[0].witness.clear();
+        let unsigned = TriggerCase::with_txs(&theft(), &unsigned_tx);
+
+        for case in [authorized, small_fee, too_young, self_named, unsigned] {
             let expected = case.evaluate();
             assert_ne!(expected, TriggerVerdict::Armed);
             let node = node(&case);
