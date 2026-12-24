@@ -18,6 +18,7 @@ pub enum TriggerVerdict {
     UnauthorizedIgnored,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_trigger(
     snapshot: &RegistrySnapshot,
     distress: &DistressEnvelope,
@@ -28,14 +29,13 @@ pub fn evaluate_trigger(
     params: &CircleParams,
     authorized_txid: Option<&str>,
 ) -> TriggerVerdict {
-    if let Some(txid) = authorized_txid {
-        if distress
+    if let Some(txid) = authorized_txid
+        && distress
             .offending_txids_hex
             .iter()
             .any(|t| t.eq_ignore_ascii_case(txid))
-        {
-            return TriggerVerdict::UnauthorizedIgnored;
-        }
+    {
+        return TriggerVerdict::UnauthorizedIgnored;
     }
 
     let record = match snapshot.find_record(&distress.registration_record_id) {
