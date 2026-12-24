@@ -30,10 +30,10 @@ impl PollingWatcher {
             let ids = rpc.call("getrawmempool", json!([])).await?;
             if let Some(arr) = ids.as_array() {
                 for id in arr {
-                    if let Some(txid) = id.as_str() {
-                        if let Ok(entry) = self.fetch_entry(rpc, txid).await {
-                            on_tx(entry).await;
-                        }
+                    if let Some(txid) = id.as_str()
+                        && let Ok(entry) = self.fetch_entry(rpc, txid).await
+                    {
+                        on_tx(entry).await;
                     }
                 }
             }
