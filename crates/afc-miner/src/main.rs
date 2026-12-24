@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use afc_core::{
-    compute_claim, evaluate_trigger, load_params_toml, CircleNetwork, DistressEnvelope, EvidenceLog,
-    RegistrySnapshot,
+    CircleNetwork, DistressEnvelope, EvidenceLog, RegistrySnapshot, compute_claim,
+    evaluate_trigger, load_params_toml,
 };
 use afc_node::{HttpNodeRpc, RpcConfig, prioritize_transaction, send_raw_transaction};
 use afc_transport::{DistressTransport, InMemoryTransport, NostrRelayConfig, NostrTransport};
@@ -76,14 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let envelope: DistressEnvelope = serde_json::from_str(&raw)?;
         let height = afc_node::get_block_count(&rpc).await.unwrap_or(0);
         let verdict = evaluate_trigger(
-            &snapshot,
-            &envelope,
-            height,
-            2_000_000,
-            20,
-            250,
-            &params,
-            None,
+            &snapshot, &envelope, height, 2_000_000, 20, 250, &params, None,
         );
         if !matches!(verdict, afc_core::TriggerVerdict::Armed) {
             warn!(?verdict, "rejecting distress");
@@ -114,7 +107,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 unsigned: true,
             };
             info!(?stub, "return PSBT stub emitted");
-            evidence.append("now", "miner", "claim.psbt_stub", serde_json::to_value(stub)?);
+            evidence.append(
+                "now",
+                "miner",
+                "claim.psbt_stub",
+                serde_json::to_value(stub)?,
+            );
         }
     } else {
         let mut sub = transport.subscribe().await?;

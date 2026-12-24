@@ -1,5 +1,5 @@
 use rand::thread_rng;
-use secp256k1::{Keypair, Message, SecretKey, SECP256K1, XOnlyPublicKey, schnorr::Signature};
+use secp256k1::{Keypair, Message, SECP256K1, SecretKey, XOnlyPublicKey, schnorr::Signature};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,8 +25,8 @@ impl MemberIdentity {
     }
 
     pub fn verify_message(&self, message: &[u8], sig_hex: &str) -> Result<(), IdentityError> {
-        let pk_bytes = hex::decode(&self.pubkey_xonly_hex)
-            .map_err(|e| IdentityError::Hex(e.to_string()))?;
+        let pk_bytes =
+            hex::decode(&self.pubkey_xonly_hex).map_err(|e| IdentityError::Hex(e.to_string()))?;
         if pk_bytes.len() != 32 {
             return Err(IdentityError::BadPubkeyLength);
         }

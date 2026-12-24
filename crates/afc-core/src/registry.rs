@@ -51,11 +51,7 @@ impl RegistrySnapshot {
     }
 }
 
-pub fn destination_change_allowed(
-    old_effective: u64,
-    new_effective: u64,
-    delay: u32,
-) -> bool {
+pub fn destination_change_allowed(old_effective: u64, new_effective: u64, delay: u32) -> bool {
     new_effective >= old_effective.saturating_add(u64::from(delay))
 }
 

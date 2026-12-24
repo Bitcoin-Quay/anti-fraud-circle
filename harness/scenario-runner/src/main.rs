@@ -134,11 +134,17 @@ fn run_scenarios() -> Vec<String> {
     );
 
     let alt = compute_claim(1_000_000, 500, 200, &params, true);
-    check!("altruist_higher_return", alt.return_to_institution_sats >= claim.return_to_institution_sats);
+    check!(
+        "altruist_higher_return",
+        alt.return_to_institution_sats >= claim.return_to_institution_sats
+    );
 
     check!(
         "mainnet_refused",
-        matches!(CircleNetwork::parse("mainnet"), Err(NetworkError::MainnetRefused))
+        matches!(
+            CircleNetwork::parse("mainnet"),
+            Err(NetworkError::MainnetRefused)
+        )
     );
 
     fail

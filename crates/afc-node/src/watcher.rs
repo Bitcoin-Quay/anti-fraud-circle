@@ -1,5 +1,5 @@
-use serde_json::{json, Value};
-use tokio::time::{sleep, Duration};
+use serde_json::{Value, json};
+use tokio::time::{Duration, sleep};
 
 use crate::rpc::{NodeRpc, RpcError};
 
@@ -41,17 +41,18 @@ impl PollingWatcher {
         }
     }
 
-    async fn fetch_entry(&self, rpc: &dyn NodeRpc, txid: &str) -> Result<MempoolTxSummary, RpcError> {
+    async fn fetch_entry(
+        &self,
+        rpc: &dyn NodeRpc,
+        txid: &str,
+    ) -> Result<MempoolTxSummary, RpcError> {
         let v: Value = rpc.call("getmempoolentry", json!([txid])).await?;
         let fee = v
             .pointer("/fees/base")
             .or_else(|| v.pointer("/fee"))
             .and_then(|f| f.as_f64())
             .unwrap_or(0.0);
-        let vsize = v
-            .get("vsize")
-            .and_then(|n| n.as_u64())
-            .unwrap_or(140);
+        let vsize = v.get("vsize").and_then(|n| n.as_u64()).unwrap_or(140);
         Ok(MempoolTxSummary {
             txid: txid.to_string(),
             fee_sats: fee as u64,

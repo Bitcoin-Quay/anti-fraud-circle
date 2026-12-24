@@ -1,5 +1,5 @@
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone)]
 pub struct RpcConfig {
@@ -65,10 +65,7 @@ impl NodeRpc for HttpNodeRpc {
                     .to_string(),
             });
         }
-        Ok(resp
-            .get("result")
-            .cloned()
-            .unwrap_or(Value::Null))
+        Ok(resp.get("result").cloned().unwrap_or(Value::Null))
     }
 }
 
@@ -85,11 +82,7 @@ pub async fn prioritize_transaction(
     txid: &str,
     fee_delta_sats: i64,
 ) -> Result<(), RpcError> {
-    rpc
-        .call(
-            "prioritisetransaction",
-            json!([txid, null, fee_delta_sats]),
-        )
+    rpc.call("prioritisetransaction", json!([txid, null, fee_delta_sats]))
         .await?;
     Ok(())
 }

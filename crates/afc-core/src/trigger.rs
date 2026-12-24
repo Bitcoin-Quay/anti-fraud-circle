@@ -45,7 +45,10 @@ pub fn evaluate_trigger(
 
     if snapshot
         .covers_outpoint(
-            distress.offending_txids_hex.first().unwrap_or(&String::new()),
+            distress
+                .offending_txids_hex
+                .first()
+                .unwrap_or(&String::new()),
             0,
         )
         .is_none()
@@ -54,7 +57,8 @@ pub fn evaluate_trigger(
         // Distress still valid if record exists; outpoint linkage checked by watcher.
     }
 
-    if spend_height.saturating_sub(record.effective_height) < u64::from(params.registration_confirmations)
+    if spend_height.saturating_sub(record.effective_height)
+        < u64::from(params.registration_confirmations)
     {
         return TriggerVerdict::RegistrationTooYoung {
             registered_at: record.effective_height,
