@@ -12,6 +12,14 @@ name = "mock-custody"
 path = "src/main.rs"
 
 [dependencies]
+afc-core = { workspace = true }
+bitcoin = { workspace = true }
 clap = { workspace = true }
+secp256k1 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+afc-core = { workspace = true, features = ["test-support"] }
+afc-node = { workspace = true }

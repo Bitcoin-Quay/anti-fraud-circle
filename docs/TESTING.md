@@ -7,6 +7,31 @@ cargo test --workspace
 cargo run -p scenario-runner --release
 ```
 
+## Recovery ladder (test keys only)
+
+`mock-custody` signs the recovery transactions that `afc-watch` needs. It works on regtest and signet and refuses mainnet.
+
+```bash
+printf '03%.0s' {1..32} > coin.key   # a publicly known key, for regtest only
+cargo run -p mock-custody -- \
+  --network regtest \
+  --utxo TXID:VOUT:SATS \
+  --key-file coin.key \
+  --recovery-address bcrt1q3zxmh4ue370cp48c9d8eeek43qhnzzhvquj2zm \
+  --fee-sats 100000,1000000,5000000 \
+  --out ladder.json
+```
+
+- `--utxo` may be repeated. Every coin must be at the P2WPKH address of the key, which the tool prints (`bcrt1qg975h6gdx5mryeac72h6lj2nzygugxhy5n57q2` for the key above), and every value must be exact. Otherwise the signatures are not valid. The tool does not ask a node.
+- The key file holds a test WIF key or 64 hex digits. A mainnet WIF key is refused. Hex does not say which network it is for, so never use a key that holds real money.
+- The coins and the recovery address must be the ones in the registration record, or the watcher or the miners refuse the ladder.
+- Fees must rise from rung to rung. A node only replaces one rung with the next if the fee also rises by its incremental relay fee, by default 1 sat/vB in Bitcoin Core 28.
+- The watcher sends the first rung. Its fee has to be above the Circle's fee threshold (see `spec/PROTOCOL.md`) at the time of the theft.
+- The last rung is always added. It gives everything to fees, through one zero-value OP_RETURN output.
+- Anyone who has `ladder.json` can broadcast any rung, including the last.
+
+Then pass it to the watcher as `afc-watch --recovery-ladder ladder.json`.
+
 ## Regtest harness
 
 ```bash

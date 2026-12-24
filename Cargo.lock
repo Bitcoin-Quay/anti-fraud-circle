@@ -851,9 +851,14 @@ dependencies = [
 name = "mock-custody"
 version = "0.1.0"
 dependencies = [
+ "afc-core",
+ "afc-node",
+ "bitcoin",
  "clap",
+ "secp256k1",
  "serde",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]
