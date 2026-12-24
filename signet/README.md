@@ -11,7 +11,7 @@ export BLVM_SIGNET_CHALLENGE=<hex script>
 ## Topology
 
 - One seed node (public IP or tunnel)
-- `nostr-rs-relay` (see `harness/docker-compose.yml` for local relay image)
+- No relay yet: the sidecars can not use one, so the distress is passed from the watcher's evidence log to the miners by hand
 - Institution runs `afc-watch` + institution node
 - Miners run `afc-miner` + mining stack
 

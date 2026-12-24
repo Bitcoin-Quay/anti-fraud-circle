@@ -42,9 +42,9 @@ impl DistressTransport for InMemoryTransport {
     }
 }
 
-/// Nostr relay transport (harness). Events use kind `31924` (experimental) with JSON content.
-/// Relay auth is expected to follow NIP-42 against member identity keys — enforced by the relay
-/// configuration in `harness/docker-compose.yml`, not in this minimal client.
+/// Stub of a Nostr relay transport: it connects to no relay yet. Events are meant to use kind
+/// `31924` (experimental) with JSON content, and relay auth to follow NIP-42 against member
+/// identity keys, enforced by the relay.
 #[derive(Debug, Clone)]
 pub struct NostrRelayConfig {
     pub ws_url: String,

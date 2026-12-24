@@ -7,3 +7,9 @@ signet/data/
 *.log
 .idea/
 .vscode/
+
+# Keys, pre-signed recovery transactions and evidence logs
+*.key
+ladder*.json
+coin-*.json
+evidence*.json*

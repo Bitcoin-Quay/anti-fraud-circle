@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = { workspace = true }
 rust-version = { workspace = true }
 license = { workspace = true }
-description = "Distress message transport (in-memory and Nostr relay)"
+description = "Distress message transport (in memory, with a stub for a Nostr relay)"
 publish = false
 
 [dependencies]
