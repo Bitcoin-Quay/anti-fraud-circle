@@ -27,3 +27,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.91.0
       - run: cargo build -p scenario-runner --release
       - run: docker compose -f harness/docker-compose.yml config
+
+  # Runs the priority spike and drill 1 against a real Bitcoin Core 28.0.
+  regtest-drill:
+    runs-on: ubuntu-latest
+    needs: rust
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.91.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p regtest-drill --locked
+      - run: docker compose -f harness/docker-compose.yml up -d bitcoind-circle
+      - run: cargo run -p regtest-drill --locked
+      - name: Node log
+        if: failure()
+        run: docker compose -f harness/docker-compose.yml logs --tail 200 bitcoind-circle
+      # Also after a failure: the file then says which step failed.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: regtest-drill-results
+          path: harness/spike/RESULTS.md
+          if-no-files-found: warn

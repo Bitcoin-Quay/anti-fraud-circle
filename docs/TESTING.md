@@ -40,13 +40,20 @@ Then pass every ladder to the watcher: `afc-watch --recovery-ladder coin-0.json 
 - If the log can not be written, the distress is printed to standard output as one line of JSON, and the watcher keeps trying to save it.
 - If the authorized manifest goes missing or is not valid while the watcher runs, it logs an error on every check and uses the last good one.
 
-## Regtest harness
+## Regtest drill (needs Docker)
+
+`regtest-drill` runs the priority spike and drill 1 against Bitcoin Core 28.0, and writes what the node answered to `harness/spike/RESULTS.md`. It fails if any step fails.
 
 ```bash
-docker compose -f harness/docker-compose.yml up -d
-chmod +x harness/scripts/run-scenarios.sh harness/spike/prioritize-spike.sh
-./harness/scripts/run-scenarios.sh
+docker compose -f harness/docker-compose.yml up -d bitcoind-circle
+./harness/spike/prioritize-spike.sh
 ```
+
+`./harness/scripts/run-scenarios.sh` runs the in-process scenarios first, and then the drill if `bitcoind-circle` is up. CI runs the drill on every pull request and on every push to `main`, and keeps `RESULTS.md` as an artifact.
+
+What it does not cover: the watcher and the miner share one node, the distress is handed over in memory, and the `afc-watch` and `afc-miner` programs themselves are not started. Its unit tests run against a small simulated node, which shows that the drill can pass and fail, not what Bitcoin Core does.
+
+See `harness/spike/README.md` for the steps and options.
 
 ## blvm (optional)
 

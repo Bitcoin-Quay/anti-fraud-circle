@@ -9,6 +9,7 @@ members = [
     "crates/afc-cli",
     "tools/mock-custody",
     "harness/scenario-runner",
+    "harness/regtest-drill",
 ]
 default-members = [
     "crates/afc-core",
@@ -19,6 +20,7 @@ default-members = [
     "crates/afc-cli",
     "tools/mock-custody",
     "harness/scenario-runner",
+    "harness/regtest-drill",
 ]
 
 [workspace.package]

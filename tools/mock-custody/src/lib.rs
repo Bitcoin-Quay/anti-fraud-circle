@@ -26,7 +26,7 @@ pub struct Coin {
 #[derive(Serialize)]
 pub struct LadderFile {
     warning: &'static str,
-    raw_tx_hex: Vec<String>,
+    pub raw_tx_hex: Vec<String>,
 }
 
 impl LadderFile {

@@ -339,7 +339,9 @@ async fn withdraw_priority(rpc: &dyn NodeRpc, txid: &Txid, delta: i64, evidence:
     record_event(evidence, kind, detail);
 }
 
-async fn wait_for_template(
+/// Looks for a transaction in the block template a few times, because the node
+/// may answer with one that is a few seconds old.
+pub async fn wait_for_template(
     rpc: &dyn NodeRpc,
     txid: &Txid,
     interval: Duration,

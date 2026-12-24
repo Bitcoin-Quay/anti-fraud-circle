@@ -1,3 +1,5 @@
+# Regtest only. The password is public, so every port is published to this
+# computer and not to its network.
 services:
   bitcoind-institution:
     image: bitcoin/bitcoin:28.0
@@ -9,11 +11,12 @@ services:
       - -rpcpassword=afc
       - -rpcallowip=0.0.0.0/0
       - -rpcbind=0.0.0.0
+      - -rpcport=18443
       - -zmqpubrawtx=tcp://0.0.0.0:28332
       - -zmqpubhashblock=tcp://0.0.0.0:28333
     ports:
-      - "18443:18443"
-      - "28332:28332"
+      - "127.0.0.1:18443:18443"
+      - "127.0.0.1:28332:28332"
     networks: [afc]
 
   bitcoind-circle:
@@ -26,8 +29,9 @@ services:
       - -rpcpassword=afc
       - -rpcallowip=0.0.0.0/0
       - -rpcbind=0.0.0.0
+      - -rpcport=18443
     ports:
-      - "18444:18443"
+      - "127.0.0.1:18444:18443"
     networks: [afc]
 
   bitcoind-outside:
@@ -40,14 +44,15 @@ services:
       - -rpcpassword=afc
       - -rpcallowip=0.0.0.0/0
       - -rpcbind=0.0.0.0
+      - -rpcport=18443
     ports:
-      - "18445:18443"
+      - "127.0.0.1:18445:18443"
     networks: [afc]
 
   nostr-relay:
     image: scsiblue/nostr-rs-relay:latest
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     networks: [afc]
 
 networks:
