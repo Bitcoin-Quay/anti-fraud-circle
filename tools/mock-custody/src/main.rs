@@ -4,7 +4,7 @@ use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 
-use afc_core::CircleNetwork;
+use afc_core::{CircleNetwork, create_secret_file};
 use bitcoin::Address;
 use bitcoin::address::NetworkUnchecked;
 use clap::Parser;
@@ -37,6 +37,7 @@ struct Cli {
     #[arg(long, required = true, value_delimiter = ',')]
     fee_sats: Vec<u64>,
     /// Where to write the ladder, for one `--recovery-ladder` of `afc-watch`.
+    /// The file must not exist yet.
     #[arg(long)]
     out: PathBuf,
 }
@@ -50,7 +51,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let ladder = build_ladder(&key, &cli.utxo, &recovery_script, &cli.fee_sats)?;
     let file = LadderFile::new(&ladder);
-    fs::write(&cli.out, serde_json::to_string_pretty(&file)?)?;
+    create_secret_file(&cli.out, &serde_json::to_string_pretty(&file)?)?;
 
     // The signatures are only valid if this is where the coin is.
     println!(

@@ -79,7 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         url: cli.rpc_url,
         user: cli.rpc_user,
         password: cli.rpc_password,
-    });
+    })?;
     check_chain(&rpc, network).await?;
 
     if fs::try_exists(&cli.evidence_log).await? {
@@ -167,15 +167,20 @@ fn report(outcome: &Outcome) {
             recovery_txid,
             in_template: true,
             claim,
-        } => info!(%recovery_txid, ?claim, "recovery is in the block template"),
+        } => info!(
+            %recovery_txid,
+            claim_if_mined = ?claim,
+            "recovery is in the block template, the claim is owed only if this miner mines it"
+        ),
         Outcome::Accepted {
             recovery_txid,
             in_template: false,
             claim,
         } => warn!(
             %recovery_txid,
-            ?claim,
-            "the node holds the recovery, but it was not seen in the block template"
+            claim_if_mined = ?claim,
+            "the node holds the recovery, but it was not seen in the block template: \
+             the claim is owed only if this miner mines it"
         ),
     }
 }

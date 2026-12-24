@@ -54,6 +54,15 @@ pub enum WatcherError {
         rung: usize,
         reason: TriggerVerdict,
     },
+    #[error(
+        "recovery ladder {0}: rung 1, the one that is sent, pays nothing to the recovery address"
+    )]
+    FirstRungRecoversNothing(usize),
+    #[error(
+        "recovery ladder {ladder}: the outputs of rung {rung} are not worth less than those of \
+         the one before"
+    )]
+    ValueNotFalling { ladder: usize, rung: usize },
 }
 
 /// A registered coin and the transactions that take it back.
@@ -61,6 +70,15 @@ struct WatchedCoin {
     outpoint: OutPoint,
     first_rung_hex: String,
     ladder_txids: BTreeSet<Txid>,
+}
+
+/// A spend of a registered coin in the mempool that is not a recovery. It may
+/// be the member's own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spend {
+    coin: OutPoint,
+    txid: Txid,
+    seen_height: u64,
 }
 
 /// A spend in the mempool that the member did not authorize.
@@ -160,50 +178,81 @@ impl Watcher {
         self.coins.iter().map(|coin| coin.outpoint)
     }
 
-    /// Asks the node which mempool transactions spend the registered coins.
-    /// Returns one signed distress for each stolen coin, because a recovery
-    /// takes back one coin.
-    ///
-    /// A theft that is still in the mempool is returned again on every call.
+    /// [`Self::find_spends`] and [`Self::sign_thefts`] in one, for a manifest
+    /// that does not change in between.
     pub async fn check(
         &self,
         rpc: &dyn NodeRpc,
         authorized: &AuthorizedSpendManifest,
     ) -> Result<Vec<Theft>, RpcError> {
-        let mut stolen = Vec::new();
+        let spends = self.find_spends(rpc).await?;
+        Ok(self.sign_thefts(&spends, authorized))
+    }
+
+    /// Asks the node which mempool transactions spend the registered coins,
+    /// leaving out the recoveries.
+    pub async fn find_spends(&self, rpc: &dyn NodeRpc) -> Result<Vec<Spend>, RpcError> {
+        let mut found = Vec::new();
         for coin in &self.coins {
             // Once a recovery has replaced the theft, it is what spends the
             // coin.
             if let Some(txid) = spending_txid(rpc, &coin.outpoint).await?
-                && !coin.expects(&txid, authorized)
+                && !coin.ladder_txids.contains(&txid)
             {
-                stolen.push((coin, txid));
+                found.push((coin.outpoint, txid));
             }
         }
-        if stolen.is_empty() {
+        if found.is_empty() {
             return Ok(Vec::new());
         }
 
-        let first_seen_height = get_block_count(rpc).await?;
-        let thefts = stolen.into_iter().map(|(coin, txid)| {
+        let seen_height = get_block_count(rpc).await?;
+        let spends = found.into_iter().map(|(coin, txid)| Spend {
+            coin,
+            txid,
+            seen_height,
+        });
+        Ok(spends.collect())
+    }
+
+    /// Signs one distress for each stolen coin, because a recovery takes back
+    /// one coin. A theft that is still in the mempool is returned again on
+    /// every call.
+    ///
+    /// `authorized` must have been read after `spends` were found. In an older
+    /// one, a spend that the member listed and broadcast since is missing, and
+    /// would be taken for a theft.
+    pub fn sign_thefts(
+        &self,
+        spends: &[Spend],
+        authorized: &AuthorizedSpendManifest,
+    ) -> Vec<Theft> {
+        let mut thefts = Vec::new();
+        for spend in spends {
+            let Some(coin) = self.coins.iter().find(|coin| coin.outpoint == spend.coin) else {
+                continue;
+            };
+            if coin.expects(&spend.txid, authorized) {
+                continue;
+            }
             let mut distress = DistressEnvelope {
                 protocol_version: PROTOCOL_VERSION,
                 network: self.network,
                 registry_snapshot_id: self.snapshot_id.clone(),
                 registration_record_id: self.record_id.clone(),
-                offending_txids_hex: vec![txid.to_string()],
+                offending_txids_hex: vec![spend.txid.to_string()],
                 recovery_tx_hex: coin.first_rung_hex.clone(),
-                first_seen_height,
+                first_seen_height: spend.seen_height,
                 institution_signature_hex: String::new(),
             };
             distress.sign(&self.member_key);
-            Theft {
+            thefts.push(Theft {
                 coin: coin.outpoint,
-                txid,
+                txid: spend.txid,
                 distress,
-            }
-        });
-        Ok(thefts.collect())
+            });
+        }
+        thefts
     }
 
     /// Asks whether a block spends a registered coin, and what spent it.
@@ -275,6 +324,9 @@ impl WatchedCoin {
 /// Checks a ladder as a miner would check each rung, apart from the fee, which
 /// depends on the time of the theft. The first input decides which coin the
 /// ladder is for.
+///
+/// All rungs spend that one coin, so a rung pays a higher fee than the one
+/// before exactly if its outputs are worth less.
 fn read_ladder(
     ladder: usize,
     rungs_hex: &[String],
@@ -284,6 +336,7 @@ fn read_ladder(
     let first_rung_hex = rungs_hex.first().ok_or(WatcherError::EmptyLadder(ladder))?;
     let mut coin = None;
     let mut ladder_txids = BTreeSet::new();
+    let mut previous_value = None;
     for (index, tx_hex) in rungs_hex.iter().enumerate() {
         let rung = index + 1;
         let tx: Transaction =
@@ -307,6 +360,22 @@ fn read_ladder(
                 reason,
             }
         })?;
+
+        // As u128, because a sum of absurd values must not wrap around.
+        let value: u128 = tx
+            .output
+            .iter()
+            .map(|output| u128::from(output.value.to_sat()))
+            .sum();
+        match previous_value {
+            // Outputs that do not pay the recovery address are worth nothing,
+            // as checked above.
+            None if value == 0 => return Err(WatcherError::FirstRungRecoversNothing(ladder)),
+            Some(previous) if value >= previous => {
+                return Err(WatcherError::ValueNotFalling { ladder, rung });
+            }
+            _ => previous_value = Some(value),
+        }
         ladder_txids.insert(tx.compute_txid());
     }
     Ok(WatchedCoin {
@@ -706,6 +775,60 @@ mod tests {
                     rung: 2,
                     reason,
                 })
+            );
+        }
+    }
+
+    /// The first rung is the one that gets sent, so it has to save something.
+    #[test]
+    fn first_rung_that_recovers_nothing_refused() {
+        let [other_ladder, _] = ladders();
+        let nothing = signed_spend(&[coin(0)], vec![pay(RECOVERY, 0)]);
+        for rungs in [
+            vec![second_rung()],
+            vec![second_rung(), recovery()],
+            vec![nothing],
+        ] {
+            assert_eq!(
+                start(MEMBER, &[other_ladder.clone(), ladder(&rungs)])
+                    .err()
+                    .map(|error| error.to_string()),
+                Some("recovery ladder 2: rung 1, the one that is sent, pays nothing to the recovery address".into())
+            );
+        }
+    }
+
+    #[test]
+    fn ladder_whose_value_does_not_fall_refused() {
+        let [other_ladder, _] = ladders();
+        let rung = |sats: &[u64]| {
+            let outputs = sats.iter().map(|sats| pay(RECOVERY, *sats)).collect();
+            signed_spend(&[coin(0)], outputs)
+        };
+        let start_with = |rungs: &[Transaction]| {
+            start(MEMBER, &[other_ladder.clone(), ladder(rungs)])
+                .err()
+                .map(|error| error.to_string())
+        };
+        // The sum counts, not the largest output.
+        assert_eq!(
+            start_with(&[rung(&[5_000, 4_000]), rung(&[8_999]), second_rung()]),
+            None
+        );
+        for (rungs, bad) in [
+            (vec![rung(&[9_000]), rung(&[9_000])], 2),
+            (vec![rung(&[9_000]), rung(&[9_001])], 2),
+            (vec![rung(&[5_000]), rung(&[3_000, 3_000])], 2),
+            (vec![rung(&[9_000]), rung(&[8_000]), rung(&[8_500])], 3),
+            (vec![rung(&[9_000]), second_rung(), second_rung()], 3),
+            // More than any sum of u64 values can hold.
+            (vec![rung(&[9_000]), rung(&[u64::MAX, u64::MAX])], 2),
+        ] {
+            assert_eq!(
+                start_with(&rungs),
+                Some(format!(
+                    "recovery ladder 2: the outputs of rung {bad} are not worth less than those of the one before"
+                ))
             );
         }
     }

@@ -15,6 +15,7 @@ use afc_core::CircleNetwork;
 use bitcoin::consensus::encode::{deserialize_hex, serialize_hex};
 use bitcoin::{Amount, Block, BlockHash, OutPoint, ScriptBuf, Transaction, TxOut, Txid};
 use reqwest::StatusCode;
+use reqwest::redirect::Policy;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -97,11 +98,15 @@ pub struct HttpNodeRpc {
 }
 
 impl HttpNodeRpc {
-    pub fn new(config: RpcConfig) -> Self {
-        Self {
-            client: reqwest::Client::new(),
-            config,
-        }
+    /// Talks to the configured address and to nothing else: a proxy named in
+    /// the environment, or a server that redirects, would get the password and
+    /// could answer in place of the node.
+    pub fn new(config: RpcConfig) -> Result<Self, RpcError> {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .build()?;
+        Ok(Self { client, config })
     }
 }
 
@@ -457,33 +462,64 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn wrong_password_is_reported_as_status_401() {
+    /// A client for a server that gives one HTTP answer.
+    fn node_that_answers(answer: &str) -> (HttpNodeRpc, std::thread::JoinHandle<()>) {
         use std::io::{Read, Write};
 
         let server = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
         let url = format!("http://{}", server.local_addr().expect("has an address"));
+        let answer = answer.replace("SELF", &url);
         let answering = std::thread::spawn(move || {
             let (mut stream, _) = server.accept().expect("connects");
             let _ = stream.read(&mut [0; 4096]);
-            stream
-                .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
-                .expect("answers");
+            stream.write_all(answer.as_bytes()).expect("answers");
         });
-        let node = HttpNodeRpc {
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .build()
-                .expect("builds"),
-            config: RpcConfig {
-                url,
-                user: "afc".into(),
-                password: "wrong".into(),
-            },
-        };
+        let node = HttpNodeRpc::new(RpcConfig {
+            url,
+            user: "afc".into(),
+            password: "wrong".into(),
+        })
+        .expect("builds");
+        (node, answering)
+    }
+
+    #[tokio::test]
+    async fn wrong_password_is_reported_as_status_401() {
+        let (node, answering) =
+            node_that_answers("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
         let error = get_block_count(&node).await.expect_err("refused");
-        answering.join().expect("answered");
         assert_eq!(error.to_string(), "http status 401 Unauthorized");
+        answering.join().expect("answered");
+    }
+
+    /// Following it could take the password to another server.
+    #[tokio::test]
+    async fn redirect_is_not_followed() {
+        let (node, answering) = node_that_answers(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: SELF/other\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        let error = get_block_count(&node).await.expect_err("refused");
+        assert_eq!(error.to_string(), "http status 307 Temporary Redirect");
+        answering.join().expect("answered");
+    }
+
+    /// Runs another test of this file where the environment names a proxy that
+    /// does not exist.
+    #[test]
+    fn proxy_of_the_environment_is_not_used() {
+        const TEST: &str = "rpc::tests::wrong_password_is_reported_as_status_401";
+
+        let this_program = std::env::current_exe().expect("has a path");
+        let output = std::process::Command::new(this_program)
+            .args([TEST, "--exact"])
+            .env("http_proxy", "http://127.0.0.1:1")
+            .env_remove("no_proxy")
+            .env_remove("NO_PROXY")
+            .output()
+            .expect("runs");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("1 passed"), "{text}");
     }
 
     #[test]

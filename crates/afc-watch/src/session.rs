@@ -20,6 +20,7 @@ const SAVE_ATTEMPTS: u32 = 3;
 const SAVE_RETRY_INTERVAL: Duration = Duration::from_millis(200);
 
 const DISTRESS_SIGNED: &str = "distress.signed";
+const DISTRESS_WITHDRAWN: &str = "distress.withdrawn";
 const COIN_SPENT: &str = "coin.spent_in_block";
 const COIN_LOST: &str = "alarm.coin_lost_in_block";
 
@@ -104,24 +105,55 @@ impl Session {
     /// One round: reports new thefts in the mempool, then looks for coins that
     /// are already gone. A failure is logged, and the next round tries again.
     ///
+    /// The manifest is read after the node has said what spends the coins. The
+    /// member lists a spend before broadcasting it, so whatever own spend the
+    /// node knows is in the manifest by then.
+    ///
     /// `fallback` gets each distress that can not be saved.
     pub async fn round(
         &mut self,
         rpc: &dyn NodeRpc,
-        authorized: &AuthorizedSpendManifest,
+        manifest: &mut ManifestFile,
         fallback: &mut dyn Write,
     ) {
-        match self.watcher.check(rpc, authorized).await {
-            Ok(thefts) => self.record_thefts(thefts),
+        let spends = self.watcher.find_spends(rpc).await;
+        let authorized = manifest.refresh().await;
+        self.withdraw_authorized(authorized);
+        match spends {
+            Ok(spends) => self.record_thefts(self.watcher.sign_thefts(&spends, authorized)),
             Err(error) => error!(%error, "mempool check failed, trying again"),
         }
         self.publish().await;
         self.save(fallback).await;
 
-        if let Err(error) = self.check_blocks(rpc, authorized).await {
+        if let Err(error) = self.check_blocks(rpc, manifest).await {
             error!(%error, "block check failed, trying again");
         }
         self.save(fallback).await;
+    }
+
+    /// Drops each distress that was not published yet, if its spend has been
+    /// authorized since. The log keeps it, so it says that it no longer counts.
+    fn withdraw_authorized(&mut self, authorized: &AuthorizedSpendManifest) {
+        let withdrawn = self.pending.extract_if(.., |pending| {
+            !pending.published && authorized.is_authorized(&pending.theft.txid.to_string())
+        });
+        for Pending { theft, .. } in withdrawn {
+            warn!(
+                coin = %theft.coin,
+                txid = %theft.txid,
+                "DISTRESS WITHDRAWN, its spend is now in the authorized manifest: \
+                 do not pass it on"
+            );
+            self.evidence.append(
+                DISTRESS_WITHDRAWN,
+                json!({
+                    "coin": theft.coin.to_string(),
+                    "txid": theft.txid.to_string(),
+                    "reason": "the spend is now in the authorized manifest",
+                }),
+            );
+        }
     }
 
     /// Records the thefts that were not reported before.
@@ -191,13 +223,13 @@ impl Session {
     async fn check_blocks(
         &mut self,
         rpc: &dyn NodeRpc,
-        authorized: &AuthorizedSpendManifest,
+        manifest: &mut ManifestFile,
     ) -> Result<(), RpcError> {
         for coin in self.watcher.coins() {
             if self.settled.contains(&coin) {
                 continue;
             }
-            let (kind, detail) = match self.watcher.check_blocks(rpc, &coin, authorized).await? {
+            let (kind, detail) = match self.block_spend(rpc, &coin, manifest).await? {
                 BlockSpend::None => continue,
                 BlockSpend::Expected(txid) => {
                     info!(%coin, %txid, "coin spent in a block, by your own transaction");
@@ -225,6 +257,25 @@ impl Session {
         Ok(())
     }
 
+    /// Reads the manifest again before it calls a spend unexplained, because
+    /// the member may have listed it after the last time.
+    async fn block_spend(
+        &self,
+        rpc: &dyn NodeRpc,
+        coin: &OutPoint,
+        manifest: &mut ManifestFile,
+    ) -> Result<BlockSpend, RpcError> {
+        let known = manifest.last_good.clone();
+        let spend = self.watcher.check_blocks(rpc, coin, &known).await?;
+        if matches!(spend, BlockSpend::Unexplained { .. }) {
+            let authorized = manifest.refresh().await;
+            if *authorized != known {
+                return self.watcher.check_blocks(rpc, coin, authorized).await;
+            }
+        }
+        Ok(spend)
+    }
+
     fn is_recorded(&self, kind: &str, detail: &Value) -> bool {
         self.evidence
             .events()
@@ -247,13 +298,15 @@ fn print_distress(out: &mut dyn Write, distress: &DistressEnvelope) -> bool {
 #[cfg(test)]
 mod tests {
     use std::slice;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use afc_core::EvidenceLog;
     use afc_core::test_support::{
         MEMBER, RECOVERY, THIEF, TriggerCase, coin, pay, recovery, secret_key, signed_spend, theft,
     };
     use afc_node::test_support::MockNode;
-    use afc_transport::InMemoryTransport;
+    use afc_transport::{InMemoryTransport, TransportError};
     use bitcoin::Transaction;
     use bitcoin::consensus::encode::serialize_hex;
     use tokio::sync::broadcast::Receiver;
@@ -302,11 +355,66 @@ mod tests {
     }
 
     async fn round(session: &mut Session, node: &MockNode) -> String {
+        let mut manifest = ManifestFile::open(None).await.expect("opens");
+        round_with(session, node, &mut manifest).await
+    }
+
+    async fn round_with(
+        session: &mut Session,
+        node: &dyn NodeRpc,
+        manifest: &mut ManifestFile,
+    ) -> String {
         let mut printed = Vec::new();
-        session
-            .round(node, &AuthorizedSpendManifest::default(), &mut printed)
-            .await;
+        session.round(node, manifest, &mut printed).await;
         String::from_utf8(printed).expect("text")
+    }
+
+    fn write_manifest(path: &Path, txids: &[Txid]) -> AuthorizedSpendManifest {
+        let txids_hex = txids.iter().map(Txid::to_string).collect();
+        let manifest = AuthorizedSpendManifest { txids_hex };
+        std::fs::write(path, json!(manifest).to_string()).expect("writes");
+        manifest
+    }
+
+    /// A node whose first answer to one method arrives just after the member
+    /// has listed a transaction.
+    struct ListedMeanwhile<'a> {
+        node: MockNode,
+        method: &'static str,
+        manifest: &'a Path,
+        listed: Txid,
+    }
+
+    #[async_trait::async_trait]
+    impl NodeRpc for ListedMeanwhile<'_> {
+        async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+            if method == self.method {
+                write_manifest(self.manifest, slice::from_ref(&self.listed));
+            }
+            self.node.call(method, params).await
+        }
+    }
+
+    /// Fails until it is told to work, and counts what it published.
+    #[derive(Clone, Default)]
+    struct FailingTransport {
+        works: Arc<AtomicBool>,
+        published: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl DistressTransport for FailingTransport {
+        async fn publish(&self, _: &DistressEnvelope) -> Result<(), TransportError> {
+            if !self.works.load(Ordering::Relaxed) {
+                return Err(TransportError::Lagged);
+            }
+            self.published.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        async fn subscribe(&self) -> Result<Receiver<Vec<u8>>, TransportError> {
+            Err(TransportError::Lagged)
+        }
     }
 
     fn events(path: &Path) -> Vec<(String, Value)> {
@@ -453,18 +561,121 @@ mod tests {
         assert_eq!(events(&path)[0].0, "alarm.coin_lost_in_block");
     }
 
+    /// The member lists a spend and broadcasts it while a round is running.
+    #[tokio::test]
+    async fn own_spend_listed_during_the_check_is_not_a_theft() {
+        let dir = TestDir::new();
+        let (path, manifest_path) = (dir.path("evidence.json"), dir.path("manifest.json"));
+        let other = signed_spend(&[coin(1)], vec![pay(THIEF, 1)]).compute_txid();
+        for (listed, thefts) in [(theft().compute_txid(), 0), (other, 1)] {
+            write_manifest(&manifest_path, &[]);
+            let mut manifest = ManifestFile::open(Some(manifest_path.clone()))
+                .await
+                .expect("reads");
+            let (mut session, mut inbox, _) = start(&path).await;
+            let node = ListedMeanwhile {
+                node: node(Some(&theft())),
+                method: "gettxspendingprevout",
+                manifest: &manifest_path,
+                listed,
+            };
+            round_with(&mut session, &node, &mut manifest).await;
+            assert_eq!(events(&path).len(), thefts);
+            assert_eq!(inbox.try_recv().is_ok(), thefts == 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn own_spend_listed_during_the_block_check_raises_no_alarm() {
+        let dir = TestDir::new();
+        let (path, manifest_path) = (dir.path("evidence.json"), dir.path("manifest.json"));
+        write_manifest(&manifest_path, &[]);
+        let mut manifest = ManifestFile::open(Some(manifest_path.clone()))
+            .await
+            .expect("reads");
+        let (mut session, _, _) = start(&path).await;
+        let node = ListedMeanwhile {
+            node: node(None).without_coin(&coin(0)).with_transaction(&theft()),
+            method: "gettxout",
+            manifest: &manifest_path,
+            listed: theft().compute_txid(),
+        };
+        round_with(&mut session, &node, &mut manifest).await;
+        let kinds: Vec<_> = events(&path).into_iter().map(|(kind, _)| kind).collect();
+        assert_eq!(kinds, ["coin.spent_in_block"]);
+    }
+
+    #[tokio::test]
+    async fn unreadable_manifest_does_not_hide_a_theft_or_forget_own_spends() {
+        let dir = TestDir::new();
+        let (path, manifest_path) = (dir.path("evidence.json"), dir.path("manifest.json"));
+        let bumped = signed_spend(&[coin(0)], vec![pay(THIEF, 1)]);
+        write_manifest(&manifest_path, &[bumped.compute_txid()]);
+        let mut manifest = ManifestFile::open(Some(manifest_path.clone()))
+            .await
+            .expect("reads");
+        std::fs::write(&manifest_path, "{").expect("writes");
+        let (mut session, _, _) = start(&path).await;
+        for (spender, thefts) in [(bumped, 0), (theft(), 1)] {
+            round_with(&mut session, &node(Some(&spender)), &mut manifest).await;
+            assert_eq!(events(&path).len(), thefts);
+        }
+    }
+
+    #[tokio::test]
+    async fn unpublished_distress_is_dropped_once_the_spend_is_authorized() {
+        let dir = TestDir::new();
+        let (path, manifest_path) = (dir.path("evidence.json"), dir.path("manifest.json"));
+        let own = theft().compute_txid();
+        // The mempool check itself may fail in the round that drops it.
+        for mempool_answers in [true, false] {
+            write_manifest(&manifest_path, &[]);
+            let mut manifest = ManifestFile::open(Some(manifest_path.clone()))
+                .await
+                .expect("reads");
+            let _ = std::fs::remove_file(&path);
+            let (mut session, _, _) = start(&path).await;
+            let transport = FailingTransport::default();
+            session.transport = Box::new(transport.clone());
+
+            round_with(&mut session, &node(Some(&theft())), &mut manifest).await;
+            assert_eq!(session.pending.len(), 1);
+
+            write_manifest(&manifest_path, slice::from_ref(&own));
+            transport.works.store(true, Ordering::Relaxed);
+            let mut later = node(Some(&theft()));
+            if !mempool_answers {
+                later = later.refuse("gettxspendingprevout", -28, "Loading");
+            }
+            for _ in 0..2 {
+                round_with(&mut session, &later, &mut manifest).await;
+            }
+            assert_eq!(transport.published.load(Ordering::Relaxed), 0);
+            assert!(session.pending.is_empty());
+            // The operator may have passed on the one in the log by hand.
+            let log = events(&path);
+            assert_eq!(log.len(), 2);
+            assert_eq!(
+                log[1],
+                (
+                    "distress.withdrawn".to_string(),
+                    json!({
+                        "coin": coin(0).to_string(),
+                        "txid": own.to_string(),
+                        "reason": "the spend is now in the authorized manifest",
+                    })
+                )
+            );
+        }
+    }
+
     #[tokio::test]
     async fn last_good_manifest_stays_in_use() {
         let dir = TestDir::new();
         let path = dir.path("manifest.json");
         assert!(ManifestFile::open(Some(path.clone())).await.is_err());
 
-        let write = |txids: &[Txid]| {
-            let txids_hex = txids.iter().map(Txid::to_string).collect();
-            let manifest = AuthorizedSpendManifest { txids_hex };
-            std::fs::write(&path, json!(manifest).to_string()).expect("writes");
-            manifest
-        };
+        let write = |txids: &[Txid]| write_manifest(&path, txids);
         let own = theft().compute_txid();
         let good = write(slice::from_ref(&own));
         let mut file = ManifestFile::open(Some(path.clone())).await.expect("reads");

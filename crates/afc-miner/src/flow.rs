@@ -1,5 +1,6 @@
 //! What a miner does with one distress message: check it against its own node,
-//! raise the recovery's priority, broadcast it, and work out the claim.
+//! raise the recovery's priority, broadcast it, and work out the claim. That
+//! claim is owed only if this miner then mines the recovery.
 //!
 //! Each step goes into the evidence log, failures included.
 
@@ -178,7 +179,7 @@ async fn respond(
             record_event(evidence, "template.checked", detail);
             in_template
         }
-        // The node already holds the recovery, so the claim still stands.
+        // The node already holds the recovery, so this miner may still mine it.
         Err(error) => {
             let detail = json!({ "txid": txid_hex, "error": error.to_string() });
             record_event(evidence, "template.check_failed", detail);
@@ -193,10 +194,12 @@ async fn respond(
         &config.params,
         config.altruist,
     );
+    // Computed now, but this miner may never mine the recovery.
     record_event(
         evidence,
-        "claim.computed",
+        "claim.if_mined",
         json!({
+            "status": "owed only if this miner mines the recovery",
             "recovery_txid": txid_hex,
             "destination": recovery.record.recovery_address,
             "claim": claim,
@@ -496,12 +499,17 @@ mod tests {
                 "priority.set",
                 "recovery.accepted",
                 "template.checked",
-                "claim.computed"
+                "claim.if_mined"
             ]
         );
         assert_eq!(
-            detail(&evidence, "claim.computed")["destination"],
-            case.snapshot.records[0].recovery_address.as_str()
+            detail(&evidence, "claim.if_mined"),
+            &json!({
+                "status": "owed only if this miner mines the recovery",
+                "recovery_txid": recovery().compute_txid().to_string(),
+                "destination": case.snapshot.records[0].recovery_address,
+                "claim": expected_claim(),
+            })
         );
     }
 
@@ -752,7 +760,7 @@ mod tests {
                 "priority.set",
                 "recovery.accepted",
                 "template.check_failed",
-                "claim.computed"
+                "claim.if_mined"
             ]
         );
     }

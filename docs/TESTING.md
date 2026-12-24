@@ -29,9 +29,18 @@ cargo run -p mock-custody -- \
 - Fees must rise from rung to rung. A node only replaces one rung with the next if the fee also rises by its incremental relay fee, by default 1 sat/vB in Bitcoin Core 28.
 - The watcher sends the first rung of the stolen coin. Its fee has to be above the Circle's fee threshold (see `spec/PROTOCOL.md`) at the time of the theft.
 - The last rung is always added. It gives everything to fees, through one zero-value OP_RETURN output.
-- Anyone who has `ladder.json` can broadcast any rung, including the last.
+- Anyone who has `ladder.json` can broadcast any rung, including the last. The tool creates the file readable by its owner only, and refuses to replace an existing one. `afc-cli keygen` does the same with key files.
+- Git ignores `*.key`, `ladder*.json`, `coin-*.json` and `evidence*.json*` in this repository. Keep to these names, so that none is committed by accident.
 
-Then pass every ladder to the watcher: `afc-watch --recovery-ladder coin-0.json --recovery-ladder coin-1.json`. It refuses to start if a registered coin has no ladder.
+Then pass every ladder to the watcher: `afc-watch --recovery-ladder coin-0.json --recovery-ladder coin-1.json`. It refuses to start if a registered coin has no ladder, if the first rung pays nothing to the recovery address, or if the value of the outputs does not fall from rung to rung.
+
+## Your own spends
+
+Pass `--authorized-manifest manifest.json` to `afc-watch`, a file such as `{ "txids_hex": ["TXID"] }`. Without it the watcher warns at startup and treats every spend of a registered coin as theft, your own included.
+
+- Add the txid of a spend before you broadcast it. The watcher reads the file again after it finds a spend and before it reports one, so no restart is needed.
+- A fee bump makes a new transaction with a new txid. Add that txid before you broadcast the replacement. Turn off wallet features that raise fees by themselves.
+- Write the new manifest to another file and rename it into place. While a half-written file is there, the watcher uses the last good one, which lacks the new txid.
 
 ## Watcher evidence log
 
@@ -39,6 +48,7 @@ Then pass every ladder to the watcher: `afc-watch --recovery-ladder coin-0.json 
 - A theft that is still in the mempool is signed and recorded again after a restart.
 - If the log can not be written, the distress is printed to standard output as one line of JSON, and the watcher keeps trying to save it.
 - If the authorized manifest goes missing or is not valid while the watcher runs, it logs an error on every check and uses the last good one.
+- `distress.withdrawn` means that the spend was authorized before its distress was published. Do not pass that distress on to miners.
 
 ## Regtest drill (needs Docker)
 

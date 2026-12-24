@@ -45,9 +45,11 @@ struct Cli {
     /// Member identity key, as written by `afc-cli keygen`. Never a wallet key.
     #[arg(long)]
     institution_key: PathBuf,
-    /// Txids of the institution's own spends. Read again before every check, so
-    /// add a txid before broadcasting it. If it can not be read, the last good
-    /// one stays in use.
+    /// Txids of the institution's own spends. Without it, every spend of a
+    /// registered coin counts as theft. It is read again before a spend is
+    /// reported, so add a txid before broadcasting it. Raising the fee of a
+    /// transaction gives it a new txid: add that one before broadcasting too.
+    /// If the file can not be read, the last good one stays in use.
     #[arg(long)]
     authorized_manifest: Option<PathBuf>,
     /// The recovery ladder of one registered coin, as written by a custody
@@ -86,6 +88,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
     let network = CircleNetwork::parse(&cli.network)?;
     network.assert_pre_alpha()?;
+    if cli.authorized_manifest.is_none() {
+        warn!(
+            "NO --authorized-manifest: EVERY SPEND OF A REGISTERED COIN, YOUR OWN INCLUDED, \
+             WILL BE REPORTED AS THEFT and answered with a recovery"
+        );
+    }
 
     let snapshot: RegistrySnapshot = serde_json::from_str(&read(&cli.registry_snapshot).await?)?;
     let mut ladders = Vec::with_capacity(cli.recovery_ladders.len());
@@ -108,7 +116,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         url: cli.rpc_url,
         user: cli.rpc_user,
         password: cli.rpc_password,
-    });
+    })?;
     check_chain(&rpc, network).await?;
 
     let (mut evidence, found) = EvidenceFile::open(&cli.evidence_log)?;
@@ -140,9 +148,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let mut session = Session::new(watcher, evidence, transport);
     loop {
-        let authorized = manifest.refresh().await;
         session
-            .round(&rpc, authorized, &mut std::io::stdout())
+            .round(&rpc, &mut manifest, &mut std::io::stdout())
             .await;
         tokio::time::sleep(Duration::from_millis(cli.poll_interval_ms)).await;
     }

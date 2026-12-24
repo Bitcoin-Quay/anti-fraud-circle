@@ -52,7 +52,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         url: cli.rpc_url,
         user: cli.rpc_user,
         password: cli.rpc_password,
-    });
+    })?;
 
     let mut report = Report::default();
     let unix_time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();

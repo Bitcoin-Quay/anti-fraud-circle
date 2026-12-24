@@ -16,7 +16,7 @@ See JSON schemas under `spec/schemas/`. Implementations MUST pass `spec/test-vec
 | `RegistrationRecord` | Network, outpoints, recovery address, `effective_height`, member signature |
 | `RegistrySnapshot` | Network and records, signed by the steward; hash anchored on signet via OP_RETURN (harness) |
 | `DistressEnvelope` | Network, offending txids, recovery raw tx, height, institution signature |
-| `AuthorizedSpendManifest` | Txids the watcher ignores |
+| `AuthorizedSpendManifest` | Txids of the member's own spends, which are never a theft |
 
 ## Canonical bytes and signatures
 
@@ -83,7 +83,16 @@ A ladder is a list of pre-signed recovery transactions, lowest fee first. The la
 
 - One ladder covers exactly one registered coin, and every rung spends that coin and nothing else. A rung for two coins would also move, or burn, the one that was not stolen.
 - A watcher holds one ladder for every coin in the record. It refuses to start if a coin has none, or if any rung is unsigned, has no outputs, spends another coin, or pays anything but the registered recovery address or fees.
+- The first rung MUST pay a positive value to the recovery address, because it is the one that gets sent. The total value of the outputs MUST fall from each rung to the next, so that the fees rise. The watcher refuses any other ladder at startup.
 - A watcher signs one distress for each stolen coin, with the first rung of that coin's ladder. One theft of two coins gives two distresses that name the same transaction.
+
+## Authorized spends
+
+The member lists the txid of its own spend of a registered coin in its `AuthorizedSpendManifest` **before** it broadcasts that spend. A spend that is not listed is a theft to the watcher.
+
+- Raising the fee of a transaction gives it a new txid. The new txid MUST be listed before the replacement is broadcast, also when a wallet raises the fee by itself.
+- The watcher asks its node which transactions spend the coins, and only then reads the manifest and signs. A spend that was listed before its broadcast is therefore always seen as authorized. If the manifest can not be read, the last good one stays in use.
+- A signed distress that is not published yet is dropped if its spend is authorized by then, and the evidence log gets a `distress.withdrawn` event. One that is already published can not be taken back.
 
 ## Watcher alarms
 
@@ -94,6 +103,10 @@ It asks `gettxout` without the mempool. If the coin is gone, it looks for the sp
 ## Claim
 
 `return = fee - normal_fee - bounty(capped) - return_tx_fee` unless miner Altruist mode (miner pays return fee).
+
+The claim is owed only by the miner that mines the recovery. A sidecar works it out as soon as its node holds the recovery, before any block, and records it as a `claim.if_mined` event. That event is no debt by itself: if another miner mines the recovery, or nobody does, this miner owes nothing.
+
+`bounty` is `fee * bounty_rate` in whole satoshis, rounded down, and at most `bounty_cap_sats`. `bounty_rate` is a decimal from 0 to 1 with at most six places, and is held as integer millionths. Any other value is refused when the parameters load.
 
 A claim is computed only for a recovery transaction that the miner's own node holds: its broadcast succeeded, or it was already in that mempool. Registration does not prove who owns a coin, so a refused broadcast ends the claim. `fee` is the recovery fee from trigger check 10, without any priority the miner gave it.
 
@@ -115,5 +128,6 @@ The miner calls `prioritisetransaction` before `sendrawtransaction`, because the
 
 ## Open limitations
 
+- **A dishonest member can take back its own payment.** A member can pay someone from a registered coin and, while the payment is unconfirmed, call it a theft. Its distress is valid, and miners can not tell it from a real one: only the member's own statement separates a theft from a payment. The recovery then replaces the payment and the person who was paid gets nothing. An unconfirmed payment from a registered coin is therefore worth no more than the member's word. The protocol limits this only through the Compact and the MOUs, the cost of the recovery fee, and the signed distress, which stays as evidence of who made the claim.
 - **A miner that no longer has the offending transaction can not verify or claim.** A node never holds both a theft and a recovery that conflicts with it. Once any recovery has replaced the theft in a miner's mempool, `getrawtransaction` no longer finds the theft, and the distress carries only its txid. The miner reports that its node already holds the recovery, changes nothing and claims nothing, even if it later mines the recovery. This also stops a miner that handles the same distress twice. Solving it needs a change to the distress format, for example carrying the raw offending transaction.
 - **One theft of several coins is answered one coin at a time.** The recovery of the first coin removes the theft from the miner's mempool, so the distresses for the other coins fail there for the same reason. Those coins are then unspent again, still under a key that the thief has. A new theft of one of them gives a new distress. The member can also broadcast its first rungs itself.

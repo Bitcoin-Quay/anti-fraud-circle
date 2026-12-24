@@ -6,6 +6,7 @@ pub mod manifest;
 pub mod network;
 pub mod params;
 pub mod registry;
+pub mod secret_file;
 pub mod signing;
 pub mod trigger;
 
@@ -20,6 +21,7 @@ pub use manifest::AuthorizedSpendManifest;
 pub use network::{CircleNetwork, NetworkError};
 pub use params::{CircleParams, load_params_toml};
 pub use registry::{OutpointRef, RegistrationRecord, RegistrySnapshot, destination_change_allowed};
+pub use secret_file::create_secret_file;
 pub use signing::{PROTOCOL_VERSION, SigningError, tagged_hash};
 pub use trigger::{
     TriggerInput, TriggerVerdict, check_recovery, decode_recovery, evaluate_trigger,

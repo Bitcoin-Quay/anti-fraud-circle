@@ -5,4 +5,4 @@ pub mod watcher;
 pub mod test_support;
 
 pub use rpc::{HttpNodeRpc, NodeRpc, RpcConfig, RpcError};
-pub use watcher::{BlockSpend, Theft, Watcher, WatcherError};
+pub use watcher::{BlockSpend, Spend, Theft, Watcher, WatcherError};
