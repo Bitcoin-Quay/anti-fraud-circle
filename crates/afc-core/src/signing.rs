@@ -52,6 +52,8 @@ pub enum SigningError {
     ContentHashMismatch,
     #[error("duplicate record id {0}")]
     DuplicateRecordId(String),
+    #[error("outpoint {txid_hex}:{vout} is registered more than once")]
+    DuplicateOutpoint { txid_hex: String, vout: u32 },
     #[error("record {record_id}: {reason}")]
     InvalidRecord {
         record_id: String,

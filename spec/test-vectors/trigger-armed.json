@@ -1,9 +1,72 @@
 {
-  "description": "High fee on mature registration arms distress",
-  "spend_height": 200,
-  "registration_effective_height": 100,
-  "fee_sats": 2000000,
+  "description": "Signed distress for a registered coin, with a high-fee recovery, arms. Test keys are one byte repeated 32 times: member 01, steward 02, coin 03, recovery 04, thief 05. The snapshot is harness/fixtures/registry_snapshot.json.",
+  "expected_network": "regtest",
+  "trusted_steward_pubkey_xonly_hex": "4d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+  "snapshot": {
+    "network": "regtest",
+    "snapshot_id": "prealpha-1",
+    "chain_height": 250,
+    "records": [
+      {
+        "network": "regtest",
+        "record_id": "cu-demo-1",
+        "member": {
+          "pubkey_xonly_hex": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
+        },
+        "outpoints": [
+          {
+            "txid_hex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "vout": 0
+          }
+        ],
+        "recovery_address": "bcrt1q3zxmh4ue370cp48c9d8eeek43qhnzzhvquj2zm",
+        "effective_height": 100,
+        "signed_at": "2026-11-28T00:00:00Z",
+        "signature_hex": "5b99b47dc4e3b94758ca3f3ba3a9ef0a3cc083b20c63ab46a5049cf6eb5559c2324177d5b0c795f8b881f2aff17a6b0b3cc1495939a14cf197267ef390bddce5"
+      }
+    ],
+    "content_hash_hex": "11a9136148e6b89961b2961f4039122722677f1e949a79a1f9fd5d222dbafadb",
+    "steward_pubkey_xonly_hex": "4d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+    "steward_signature_hex": "70c6e5fd472d604aed758b108757ca770b405e414fdd298d2a79b12928495a1d6730934088ac9faaa0d79456ea82ef09f60517c9edfa6a49e0577c2fded5560b"
+  },
+  "distress": {
+    "protocol_version": 1,
+    "network": "regtest",
+    "registry_snapshot_id": "prealpha-1",
+    "registration_record_id": "cu-demo-1",
+    "offending_txids_hex": [
+      "f635c2b47f27b452ff3e1f2c768d835b01bbbb6d9ccaecd83373f0467d4e1741"
+    ],
+    "recovery_tx_hex": "02000000000101cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc0000000000fdffffff0100127a0000000000160014888dbbd7998f9f80d4f82b4f9ce6d5882f310aec02483045022100e8080668b36c0e1aeb0a72bf637fe54742a14d027e0f482467fc27bbfa9620ab0220548d272f894d5b635d47d72e2724f738abff8d8afef716c046acd3eaad77cf3b012102531fe6068134503d2723133227c867ac8fa6c83c537e9a44c3c5bdbdcb1fe33700000000",
+    "first_seen_height": 250,
+    "institution_signature_hex": "8bb65ec92e47563232d3aaac417c7cdba31827a42e65aa2046b4b31bd8025a36f805cca33bba26c7940da9bd5b503141d1799ab368f0b0d2d6919040eb43fc61"
+  },
+  "offending_txs_hex": [
+    "02000000000101cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc0000000000fdffffff0198929800000000001600149d695474a303ac6d74d1796d3752f07895918bd202483045022100933e82448f0d4fc8565f57ca2311254da1269ace9f69f0049891cc6ec122825d022051d5fb75473434acb2feb56491edc03f65cd683215f30ca8b85a7aaf1a22097e012102531fe6068134503d2723133227c867ac8fa6c83c537e9a44c3c5bdbdcb1fe33700000000"
+  ],
+  "prevouts": [
+    {
+      "txid_hex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "vout": 0,
+      "value_sats": 10000000,
+      "script_pubkey_hex": "0014417d4be90d35363267b8f2afafc9531111c41ae4"
+    }
+  ],
+  "spend_height": 250,
   "median_feerate_sats_per_vb": 5,
-  "vsize": 250,
+  "params": {
+    "registration_confirmations": 6,
+    "destination_change_delay": 144,
+    "fee_anomaly_multiplier": 10.5,
+    "bounty_rate": 0.01,
+    "bounty_cap_sats": 100000,
+    "claim_maturity_depth": 100
+  },
+  "authorized": {
+    "txids_hex": []
+  },
+  "recovery_vsize": 110,
+  "recovery_fee_sats": 2000000,
+  "threshold_sats": 5775,
   "expected": "Armed"
 }

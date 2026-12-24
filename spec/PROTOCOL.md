@@ -46,16 +46,29 @@ JSON carries these objects but is never signed. The signed bytes are the fields 
 Any failed check rejects the object.
 
 - **Record:** every txid is well formed, and the signature is valid for `member`.
-- **Snapshot:** `steward_pubkey_xonly_hex` equals the steward key the operator configured, which is never taken from the snapshot itself; `content_hash_hex` matches the records; the steward signature is valid; record ids are unique; every record is on the snapshot's network and passes its own check.
+- **Snapshot:** `steward_pubkey_xonly_hex` equals the steward key the operator configured, which is never taken from the snapshot itself; `content_hash_hex` matches the records; the steward signature is valid; record ids are unique; no outpoint appears twice, in one record or in two; every record is on the snapshot's network and passes its own check.
 - **Distress:** the version is supported; `network` and `registration_record_id` match a record from a verified snapshot; at least one offending txid is given and all are well formed; `recovery_tx_hex` is non-empty hex; the signature is valid for that record's `member`.
 
 The operator's own network MUST equal the snapshot's network.
 
 ## Trigger (all required)
 
-1. Outpoint registered and `effective_height` at least `registration_confirmations` before spend.
-2. Fee exceeds `median_feerate * vsize * fee_anomaly_multiplier`.
-3. Valid signed distress received by a Circle miner sidecar.
+A Circle miner sidecar acts on a distress message only if every check passes. Anything missing or malformed is a rejection.
+
+1. The snapshot and the distress are both for the network the operator runs on, and the protocol version is supported.
+2. The snapshot verifies against the operator's configured steward key, and its id equals `registry_snapshot_id`.
+3. The snapshot holds the record named in the distress, and the distress verifies against it.
+4. The offending transactions the sidecar holds are exactly those in `offending_txids_hex`, and at least one spends a registered outpoint of that record.
+5. The recovery transaction decodes with no bytes left over. Every input is a registered outpoint of that record, none is repeated, and at least one is also spent by an offending transaction.
+6. `recovery_address` is valid on this network, and every recovery output pays it or is a zero-value OP_RETURN. A recovery may give everything to fees.
+7. The output spent by each recovery input is known from a node. Values are never taken from a message.
+8. No offending transaction is in the operator's `AuthorizedSpendManifest`.
+9. The spend height is at least `effective_height + registration_confirmations`.
+10. The recovery fee, which is the sum of its spent outputs minus the sum of its outputs, exceeds `median_feerate * vsize * fee_anomaly_multiplier`. `vsize` is that of the recovery transaction. A threshold of zero is a rejection, because it means there is no feerate.
+
+Fee checks use whole satoshis. `fee_anomaly_multiplier` is a decimal of at least 1 with at most three places, and is held as integer thousandths. Script validity is left to the node that is given the recovery transaction.
+
+`spec/test-vectors/trigger-armed.json` holds one signed case that passes, with its fee, size and threshold. Its keys are public test keys.
 
 ## Claim
 

@@ -143,9 +143,10 @@ impl RegistrySnapshot {
         }
         steward.verify_digest(&self.signing_hash(), &self.steward_signature_hex)?;
 
-        let mut seen = HashSet::new();
+        let mut record_ids = HashSet::new();
+        let mut outpoints = HashSet::new();
         for record in &self.records {
-            if !seen.insert(record.record_id.as_str()) {
+            if !record_ids.insert(record.record_id.as_str()) {
                 return Err(SigningError::DuplicateRecordId(record.record_id.clone()));
             }
             self.verify_record(record)
@@ -153,6 +154,16 @@ impl RegistrySnapshot {
                     record_id: record.record_id.clone(),
                     reason: Box::new(reason),
                 })?;
+            // One outpoint must lead to one member and one recovery address.
+            for outpoint in &record.outpoints {
+                let txid_hex = outpoint.txid_hex.to_ascii_lowercase();
+                if !outpoints.insert((txid_hex.clone(), outpoint.vout)) {
+                    return Err(SigningError::DuplicateOutpoint {
+                        txid_hex,
+                        vout: outpoint.vout,
+                    });
+                }
+            }
         }
         Ok(())
     }
@@ -185,7 +196,9 @@ pub fn destination_change_allowed(old_effective: u64, new_effective: u64, delay:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{MEMBER, STEWARD, secret_key, signed_record, signed_snapshot};
+    use crate::test_support::{
+        MEMBER, STEWARD, coin, secret_key, signed_record, signed_record_for, signed_snapshot,
+    };
 
     fn steward_hex() -> String {
         MemberIdentity::from_secret(&secret_key(STEWARD)).pubkey_xonly_hex
@@ -288,7 +301,10 @@ mod tests {
 
     #[test]
     fn snapshot_verifies_after_json_round_trip() {
-        let snapshot = signed_snapshot(vec![signed_record("rec-1"), signed_record("rec-2")]);
+        let snapshot = signed_snapshot(vec![
+            signed_record("rec-1"),
+            signed_record_for("rec-2", &[coin(1), coin(2)]),
+        ]);
         assert_eq!(snapshot.verify(&steward_hex()), Ok(()));
         assert_eq!(snapshot.verify(&steward_hex().to_uppercase()), Ok(()));
 
@@ -364,6 +380,32 @@ mod tests {
             snapshot.verify(&steward_hex()),
             Err(SigningError::DuplicateRecordId("rec-1".into()))
         );
+    }
+
+    #[test]
+    fn duplicate_outpoint_rejected() {
+        let duplicate = Err(SigningError::DuplicateOutpoint {
+            txid_hex: "cc".repeat(32),
+            vout: 0,
+        });
+
+        let mut other = signed_record("rec-2");
+        other.outpoints[0].txid_hex.make_ascii_uppercase();
+        let across_records = signed_snapshot(vec![signed_record("rec-1"), other]);
+        assert_eq!(across_records.verify(&steward_hex()), duplicate);
+
+        let twice = signed_record_for("rec-1", &[coin(0), coin(1), coin(0)]);
+        let within_record = signed_snapshot(vec![twice]);
+        assert_eq!(within_record.verify(&steward_hex()), duplicate);
+    }
+
+    #[test]
+    fn harness_fixture_verifies() {
+        let fixture: RegistrySnapshot = serde_json::from_str(include_str!(
+            "../../../harness/fixtures/registry_snapshot.json"
+        ))
+        .expect("fixture parses");
+        assert_eq!(fixture.verify(&steward_hex()), Ok(()));
     }
 
     #[test]
