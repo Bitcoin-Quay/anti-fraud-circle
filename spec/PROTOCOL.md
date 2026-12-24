@@ -71,9 +71,25 @@ What the checks compare the distress with comes from the operator, not from the 
 9. The spend height is at least `effective_height + registration_confirmations`.
 10. The recovery fee, which is the sum of its spent outputs minus the sum of its outputs, exceeds `median_feerate * vsize * fee_anomaly_multiplier`. `vsize` is that of the recovery transaction. A threshold of zero is a rejection, because it means there is no feerate.
 
+The sidecar waits a bounded time, about half a minute, for an offending transaction that its node does not know yet. After that the distress fails.
+
 Fee checks use whole satoshis. `fee_anomaly_multiplier` is a decimal of at least 1 with at most three places, and is held as integer thousandths. Script validity is left to the node that is given the recovery transaction.
 
 `spec/test-vectors/trigger-armed.json` holds one signed case that passes, with its fee, size and threshold. Its keys are public test keys.
+
+## Recovery ladders
+
+A ladder is a list of pre-signed recovery transactions, lowest fee first. The last one may give everything to fees.
+
+- One ladder covers exactly one registered coin, and every rung spends that coin and nothing else. A rung for two coins would also move, or burn, the one that was not stolen.
+- A watcher holds one ladder for every coin in the record. It refuses to start if a coin has none, or if any rung is unsigned, has no outputs, spends another coin, or pays anything but the registered recovery address or fees.
+- A watcher signs one distress for each stolen coin, with the first rung of that coin's ladder. One theft of two coins gives two distresses that name the same transaction.
+
+## Watcher alarms
+
+A distress answers a spend that is still in the mempool. When a registered coin is already spent in a block, the watcher raises an alarm instead: a log line and an `alarm.coin_lost_in_block` evidence event, once for each coin.
+
+It asks `gettxout` without the mempool. If the coin is gone, it looks for the spender in the last 144 blocks, and then asks the node for the ladder's and the authorized transactions, which works only with a transaction index. If one of those spent the coin, there is no alarm. An old spend by the member that the node can no longer show does raise one.
 
 ## Claim
 
@@ -81,11 +97,23 @@ Fee checks use whole satoshis. `fee_anomaly_multiplier` is a decimal of at least
 
 A claim is computed only for a recovery transaction that the miner's own node holds: its broadcast succeeded, or it was already in that mempool. Registration does not prove who owns a coin, so a refused broadcast ends the claim. `fee` is the recovery fee from trigger check 10, without any priority the miner gave it.
 
+If a broadcast fails and the node also does not say whether it holds the recovery, the result is unknown. The miner keeps the priority, reports the case and claims nothing.
+
 ## Portability
 
-Sidecars poll Bitcoin Core JSON-RPC, version 24 or later. They refuse a node on another chain than their own.
+Sidecars poll Bitcoin Core JSON-RPC. They refuse a node on another chain than their own.
 
-- Watcher: `getblockchaininfo`, `getblockcount`, `gettxspendingprevout`.
+- A watcher needs version 24 or later, for `gettxspendingprevout`.
+- A miner needs version 28 or later, or an older one that runs with `mempoolfullrbf=1`. Any other node keeps a theft that does not signal replaceability (BIP125), whatever priority the recovery has.
+
+The methods they call:
+
+- Watcher: `getblockchaininfo`, `getblockcount`, `gettxspendingprevout`, `gettxout`, `getmempoolentry`, `getblockhash`, `getblock`, `getrawtransaction`.
 - Miner: `getblockchaininfo`, `getblockcount`, `getrawtransaction`, `gettxout`, `estimatesmartfee`, `getmempoolinfo`, `getmempoolentry`, `prioritisetransaction`, `sendrawtransaction`, `getblocktemplate`.
 
 The miner calls `prioritisetransaction` before `sendrawtransaction`, because the node counts the priority when it decides on a replacement. It sets `maxfeerate` to 0: the default limit would refuse a recovery that pays a large fee.
+
+## Open limitations
+
+- **A miner that no longer has the offending transaction can not verify or claim.** A node never holds both a theft and a recovery that conflicts with it. Once any recovery has replaced the theft in a miner's mempool, `getrawtransaction` no longer finds the theft, and the distress carries only its txid. The miner reports that its node already holds the recovery, changes nothing and claims nothing, even if it later mines the recovery. This also stops a miner that handles the same distress twice. Solving it needs a change to the distress format, for example carrying the raw offending transaction.
+- **One theft of several coins is answered one coin at a time.** The recovery of the first coin removes the theft from the miner's mempool, so the distresses for the other coins fail there for the same reason. Those coins are then unspent again, still under a key that the thief has. A new theft of one of them gives a new distress. The member can also broadcast its first rungs itself.

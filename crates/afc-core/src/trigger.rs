@@ -149,8 +149,7 @@ fn check_trigger(input: &TriggerInput<'_>) -> Result<(), TriggerVerdict> {
     if offending_txids.contains(&recovery.compute_txid().to_string()) {
         return Err(TriggerVerdict::RecoveryIsOffending);
     }
-    check_recovery_inputs(&recovery, record, &contested)?;
-    check_recovery_outputs(&recovery, record, input.expected_network)?;
+    check_recovery(&recovery, record, &contested, input.expected_network)?;
     let fee_sats = recovery_fee(&recovery, input.prevouts)?;
 
     if offending_txids
@@ -233,6 +232,20 @@ pub fn decode_recovery(tx_hex: &str) -> Result<Transaction, TriggerVerdict> {
     let bytes = hex::decode(tx_hex).map_err(|_| TriggerVerdict::RecoveryTxUndecodable)?;
     // Also refuses bytes left over after the transaction.
     consensus::deserialize(&bytes).map_err(|_| TriggerVerdict::RecoveryTxUndecodable)
+}
+
+/// Checks what a recovery spends and pays, without a node. `contested` holds
+/// the coins it is meant to take back. It must spend at least one of them, may
+/// also spend other coins of the record, and may only pay the registered
+/// recovery address or fees.
+pub fn check_recovery(
+    recovery: &Transaction,
+    record: &RegistrationRecord,
+    contested: &HashSet<OutPoint>,
+    network: CircleNetwork,
+) -> Result<(), TriggerVerdict> {
+    check_recovery_inputs(recovery, record, contested)?;
+    check_recovery_outputs(recovery, record, network)
 }
 
 fn check_recovery_inputs(

@@ -22,15 +22,23 @@ cargo run -p mock-custody -- \
   --out ladder.json
 ```
 
-- `--utxo` may be repeated. Every coin must be at the P2WPKH address of the key, which the tool prints (`bcrt1qg975h6gdx5mryeac72h6lj2nzygugxhy5n57q2` for the key above), and every value must be exact. Otherwise the signatures are not valid. The tool does not ask a node.
+- One ladder covers one coin, so `--utxo` is given once. Build a ladder for every coin in the registration record. A rung for two coins would also move, or burn, the one that was not stolen.
+- The coin must be at the P2WPKH address of the key, which the tool prints (`bcrt1qg975h6gdx5mryeac72h6lj2nzygugxhy5n57q2` for the key above), and the value must be exact. Otherwise the signatures are not valid. The tool does not ask a node.
 - The key file holds a test WIF key or 64 hex digits. A mainnet WIF key is refused. Hex does not say which network it is for, so never use a key that holds real money.
-- The coins and the recovery address must be the ones in the registration record, or the watcher or the miners refuse the ladder.
+- The coin and the recovery address must be the ones in the registration record, or the watcher refuses to start.
 - Fees must rise from rung to rung. A node only replaces one rung with the next if the fee also rises by its incremental relay fee, by default 1 sat/vB in Bitcoin Core 28.
-- The watcher sends the first rung. Its fee has to be above the Circle's fee threshold (see `spec/PROTOCOL.md`) at the time of the theft.
+- The watcher sends the first rung of the stolen coin. Its fee has to be above the Circle's fee threshold (see `spec/PROTOCOL.md`) at the time of the theft.
 - The last rung is always added. It gives everything to fees, through one zero-value OP_RETURN output.
 - Anyone who has `ladder.json` can broadcast any rung, including the last.
 
-Then pass it to the watcher as `afc-watch --recovery-ladder ladder.json`.
+Then pass every ladder to the watcher: `afc-watch --recovery-ladder coin-0.json --recovery-ladder coin-1.json`. It refuses to start if a registered coin has no ladder.
+
+## Watcher evidence log
+
+- `afc-watch` continues the log at `--evidence-log` if it is valid, so a restart with the same command works. Anything else at that path is renamed to `NAME.unusable-1` and so on. A lock file, `NAME.lock`, stops a second watcher from using the same log.
+- A theft that is still in the mempool is signed and recorded again after a restart.
+- If the log can not be written, the distress is printed to standard output as one line of JSON, and the watcher keeps trying to save it.
+- If the authorized manifest goes missing or is not valid while the watcher runs, it logs an error on every check and uses the last good one.
 
 ## Regtest harness
 

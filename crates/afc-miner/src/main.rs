@@ -4,6 +4,10 @@ use afc_core::{
     AuthorizedSpendManifest, CircleNetwork, DistressEnvelope, EvidenceLog, RegistrySnapshot,
     load_params_toml,
 };
+use afc_miner::flow::{
+    MinerConfig, OFFENDING_TX_CHECK_INTERVAL, OFFENDING_TX_CHECKS, Outcome,
+    TEMPLATE_CHECK_INTERVAL, handle_distress,
+};
 use afc_node::rpc::check_chain;
 use afc_node::{HttpNodeRpc, RpcConfig};
 use afc_transport::{DistressTransport, InMemoryTransport, NostrRelayConfig, NostrTransport};
@@ -12,10 +16,6 @@ use tokio::fs;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, info, warn};
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};
-
-use crate::flow::{MinerConfig, Outcome, TEMPLATE_CHECK_INTERVAL, handle_distress};
-
-mod flow;
 
 #[derive(Parser)]
 #[command(name = "afc-miner", about = "Anti-Fraud Circle miner sidecar")]
@@ -95,6 +95,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         authorized,
         priority_delta_sats: cli.priority_delta_sats,
         altruist: cli.altruist,
+        offending_tx_checks: OFFENDING_TX_CHECKS,
+        offending_tx_check_interval: OFFENDING_TX_CHECK_INTERVAL,
         template_check_interval: TEMPLATE_CHECK_INTERVAL,
     };
 
@@ -141,6 +143,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn report(outcome: &Outcome) {
     match outcome {
         Outcome::Rejected(verdict) => warn!(?verdict, "distress rejected"),
+        Outcome::RecoveryAlreadyHeld { recovery_txid } => warn!(
+            %recovery_txid,
+            "the node already holds the recovery and so no longer holds the theft: \
+             this distress can not be verified here, and no claim is made"
+        ),
+        Outcome::BroadcastUnknown {
+            recovery_txid,
+            error,
+            lookup_error,
+        } => error!(
+            %recovery_txid,
+            %error,
+            %lookup_error,
+            "the broadcast failed and it is not known whether the node holds the recovery: \
+             its priority was kept, no claim made, check the node"
+        ),
         Outcome::BroadcastFailed {
             recovery_txid,
             error,

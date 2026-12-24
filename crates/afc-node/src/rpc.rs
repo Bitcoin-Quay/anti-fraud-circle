@@ -2,12 +2,19 @@
 //!
 //! Every helper checks the shape of the answer. A field that is missing or
 //! malformed is an error, never a default.
+//!
+//! A watcher needs Bitcoin Core 24 or later, for `gettxspendingprevout`. A
+//! miner needs Bitcoin Core 28 or later, or an older one that runs with
+//! `mempoolfullrbf=1`: any other node keeps a theft that does not signal
+//! replaceability, whatever priority the recovery has.
 
+use std::fmt;
 use std::time::Duration;
 
 use afc_core::CircleNetwork;
 use bitcoin::consensus::encode::{deserialize_hex, serialize_hex};
-use bitcoin::{Amount, OutPoint, ScriptBuf, Transaction, TxOut, Txid};
+use bitcoin::{Amount, Block, BlockHash, OutPoint, ScriptBuf, Transaction, TxOut, Txid};
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -21,17 +28,32 @@ const FEE_TARGET_BLOCKS: u32 = 6;
 /// Bitcoin Core's code for a transaction it does not know.
 const RPC_INVALID_ADDRESS_OR_KEY: i64 = -5;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RpcConfig {
     pub url: String,
     pub user: String,
     pub password: String,
 }
 
+/// Leaves the password out, so that it can not end up in a log.
+impl fmt::Debug for RpcConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RpcConfig")
+            .field("url", &self.url)
+            .field("user", &self.user)
+            .field("password", &"[redacted]")
+            .finish()
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RpcError {
     #[error("http: {0}")]
     Http(#[from] reqwest::Error),
+    /// The server refused the request before any method ran, for example 401
+    /// for a wrong user or password.
+    #[error("http status {0}")]
+    HttpStatus(StatusCode),
     #[error("rpc error {code}: {message}")]
     Rpc { code: i64, message: String },
     #[error("unexpected answer to {method}: {detail}")]
@@ -41,6 +63,20 @@ pub enum RpcError {
         expected: &'static str,
         found: String,
     },
+}
+
+impl RpcError {
+    /// Whether the node answered that it does not know the transaction, as
+    /// opposed to giving no usable answer.
+    pub fn is_unknown_transaction(&self) -> bool {
+        matches!(
+            self,
+            Self::Rpc {
+                code: RPC_INVALID_ADDRESS_OR_KEY,
+                ..
+            }
+        )
+    }
 }
 
 fn unexpected(method: &str, detail: impl ToString) -> RpcError {
@@ -85,24 +121,35 @@ impl NodeRpc for HttpNodeRpc {
             .timeout(RPC_TIMEOUT)
             .json(&body)
             .send()
-            .await?
-            .json::<Value>()
             .await?;
-        read_response(method, response)
+        let status = response.status();
+        read_response(method, status, &response.bytes().await?)
     }
 }
 
-/// JSON-RPC 1.x answers carry `"error": null` on success.
-fn read_response(method: &str, mut response: Value) -> Result<Value, RpcError> {
-    if let Some(error) = response.get("error").filter(|error| !error.is_null()) {
+/// JSON-RPC 1.x answers carry `"error": null` on success. Bitcoin Core sends an
+/// RPC error with HTTP status 500 or 404, so the body comes before the status.
+fn read_response(method: &str, status: StatusCode, body: &[u8]) -> Result<Value, RpcError> {
+    let parsed = serde_json::from_slice::<Value>(body);
+    if let Ok(response) = &parsed
+        && let Some(error) = response.get("error")
+        && let Some(code) = error.get("code").and_then(Value::as_i64)
+    {
         return Err(RpcError::Rpc {
-            code: error.get("code").and_then(Value::as_i64).unwrap_or(-1),
+            code,
             message: error
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown")
                 .to_string(),
         });
+    }
+    if !status.is_success() {
+        return Err(RpcError::HttpStatus(status));
+    }
+    let mut response = parsed.map_err(|error| unexpected(method, error))?;
+    if response.get("error").is_some_and(|error| !error.is_null()) {
+        return Err(unexpected(method, "an error without a code"));
     }
     response
         .get_mut("result")
@@ -160,10 +207,12 @@ pub async fn get_transaction(rpc: &dyn NodeRpc, txid: &Txid) -> Result<Transacti
     Ok(tx)
 }
 
-/// Reads an output that a transaction wants to spend. The mempool is left out,
-/// because there the coin already looks spent by the theft. An output that is
-/// not in a block yet is taken from its parent transaction.
-pub async fn get_prevout(rpc: &dyn NodeRpc, outpoint: &OutPoint) -> Result<TxOut, RpcError> {
+/// An output that is in a block and that no block spends, whatever the mempool
+/// says about it. `None` if there is no such output.
+pub async fn confirmed_output(
+    rpc: &dyn NodeRpc,
+    outpoint: &OutPoint,
+) -> Result<Option<TxOut>, RpcError> {
     const METHOD: &str = "gettxout";
 
     #[derive(Deserialize)]
@@ -180,11 +229,21 @@ pub async fn get_prevout(rpc: &dyn NodeRpc, outpoint: &OutPoint) -> Result<TxOut
 
     let params = json!([outpoint.txid.to_string(), outpoint.vout, false]);
     let coin: Option<Coin> = call_as(rpc, METHOD, params).await?;
-    if let Some(coin) = coin {
-        return Ok(TxOut {
+    coin.map(|coin| {
+        Ok(TxOut {
             value: btc_amount(METHOD, coin.value)?,
             script_pubkey: coin.script_pubkey.hex,
-        });
+        })
+    })
+    .transpose()
+}
+
+/// Reads an output that a transaction wants to spend. The mempool is left out,
+/// because there the coin already looks spent by the theft. An output that is
+/// not in a block yet is taken from its parent transaction.
+pub async fn get_prevout(rpc: &dyn NodeRpc, outpoint: &OutPoint) -> Result<TxOut, RpcError> {
+    if let Some(output) = confirmed_output(rpc, outpoint).await? {
+        return Ok(output);
     }
 
     let parent = get_transaction(rpc, &outpoint.txid).await?;
@@ -193,7 +252,17 @@ pub async fn get_prevout(rpc: &dyn NodeRpc, outpoint: &OutPoint) -> Result<TxOut
         .output
         .into_iter()
         .nth(index)
-        .ok_or_else(|| unexpected(METHOD, format!("{outpoint} does not exist")))
+        .ok_or_else(|| unexpected("gettxout", format!("{outpoint} does not exist")))
+}
+
+/// Reads the block at a height. A node that prunes has only the latest ones.
+pub async fn get_block(rpc: &dyn NodeRpc, height: u64) -> Result<Block, RpcError> {
+    const METHOD: &str = "getblock";
+    const AS_HEX: u32 = 0;
+
+    let hash: BlockHash = call_as(rpc, "getblockhash", json!([height])).await?;
+    let block_hex: String = call_as(rpc, METHOD, json!([hash.to_string(), AS_HEX])).await?;
+    deserialize_hex(&block_hex).map_err(|error| unexpected(METHOD, error))
 }
 
 /// The mempool transaction that spends an output, if there is one. Needs
@@ -266,10 +335,7 @@ pub async fn mempool_fee(rpc: &dyn NodeRpc, txid: &Txid) -> Result<Option<Amount
 
     match call_as::<Entry>(rpc, METHOD, json!([txid.to_string()])).await {
         Ok(entry) => btc_amount(METHOD, entry.fees.base).map(Some),
-        Err(RpcError::Rpc {
-            code: RPC_INVALID_ADDRESS_OR_KEY,
-            ..
-        }) => Ok(None),
+        Err(error) if error.is_unknown_transaction() => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -335,7 +401,13 @@ mod tests {
 
     #[test]
     fn response_with_null_error_is_a_success() {
-        let read = |response| read_response("getblockcount", response);
+        let read = |response: Value| {
+            read_response(
+                "getblockcount",
+                StatusCode::OK,
+                response.to_string().as_bytes(),
+            )
+        };
         assert_eq!(
             read(json!({ "result": 7, "error": null, "id": "afc" })).expect("success"),
             json!(7)
@@ -348,10 +420,81 @@ mod tests {
             read(json!({ "result": null, "error": { "code": -8, "message": "bad" } })),
             Err(RpcError::Rpc { code: -8, message }) if message == "bad"
         ));
+        for malformed in [
+            json!({ "id": "afc" }),
+            json!({ "result": 7, "error": "no" }),
+        ] {
+            assert!(matches!(
+                read(malformed),
+                Err(RpcError::UnexpectedAnswer { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn http_status_is_reported_unless_the_body_holds_an_rpc_error() {
+        // Bitcoin Core sends no body with 401 and plain text with 503. Something
+        // in front of it may send JSON of its own.
+        for (status, body) in [
+            (401, ""),
+            (403, ""),
+            (503, "Work queue depth exceeded"),
+            (401, r#"{"error":"unauthorized"}"#),
+            (502, r#"{"result":7,"error":null}"#),
+        ] {
+            let status = StatusCode::from_u16(status).expect("valid status");
+            let error =
+                read_response("getblockcount", status, body.as_bytes()).expect_err("refused");
+            assert!(matches!(error, RpcError::HttpStatus(found) if found == status));
+        }
         assert!(matches!(
-            read(json!({ "id": "afc" })),
-            Err(RpcError::UnexpectedAnswer { .. })
+            read_response(
+                "getmempoolentry",
+                StatusCode::INTERNAL_SERVER_ERROR,
+                br#"{"result":null,"error":{"code":-5,"message":"not in mempool"},"id":"afc"}"#,
+            ),
+            Err(RpcError::Rpc { code: -5, .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn wrong_password_is_reported_as_status_401() {
+        use std::io::{Read, Write};
+
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
+        let url = format!("http://{}", server.local_addr().expect("has an address"));
+        let answering = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().expect("connects");
+            let _ = stream.read(&mut [0; 4096]);
+            stream
+                .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+                .expect("answers");
+        });
+        let node = HttpNodeRpc {
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("builds"),
+            config: RpcConfig {
+                url,
+                user: "afc".into(),
+                password: "wrong".into(),
+            },
+        };
+        let error = get_block_count(&node).await.expect_err("refused");
+        answering.join().expect("answered");
+        assert_eq!(error.to_string(), "http status 401 Unauthorized");
+    }
+
+    #[test]
+    fn debug_output_has_no_password() {
+        let config = RpcConfig {
+            url: "http://127.0.0.1:18443".into(),
+            user: "afc".into(),
+            password: "hunter2".into(),
+        };
+        let text = format!("{config:?}");
+        assert!(text.contains("afc") && !text.contains("hunter2"));
     }
 
     #[tokio::test]

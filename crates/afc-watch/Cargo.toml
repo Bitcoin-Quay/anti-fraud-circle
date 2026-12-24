@@ -15,6 +15,7 @@ path = "src/main.rs"
 afc-core = { workspace = true }
 afc-node = { workspace = true }
 afc-transport = { workspace = true }
+bitcoin = { workspace = true }
 clap = { workspace = true }
 secp256k1 = { workspace = true }
 serde = { workspace = true }

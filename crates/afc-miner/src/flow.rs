@@ -28,6 +28,11 @@ const RETURN_TX_VSIZE: u64 = 141;
 const TEMPLATE_CHECKS: u32 = 3;
 pub const TEMPLATE_CHECK_INTERVAL: Duration = Duration::from_secs(3);
 
+/// A distress can arrive before the theft it names has reached this node. The
+/// miner looks this often before it gives up, which takes about half a minute.
+pub const OFFENDING_TX_CHECKS: u32 = 10;
+pub const OFFENDING_TX_CHECK_INTERVAL: Duration = Duration::from_secs(3);
+
 /// The operator's own configuration. Nothing here comes from a message.
 pub struct MinerConfig {
     pub network: CircleNetwork,
@@ -38,6 +43,8 @@ pub struct MinerConfig {
     pub priority_delta_sats: u32,
     /// The miner pays the fee of the return transaction.
     pub altruist: bool,
+    pub offending_tx_checks: u32,
+    pub offending_tx_check_interval: Duration,
     pub template_check_interval: Duration,
 }
 
@@ -45,8 +52,20 @@ pub struct MinerConfig {
 pub enum Outcome {
     /// The distress did not pass the trigger. The node was not changed.
     Rejected(TriggerVerdict),
+    /// The node already holds the recovery, so it can not also hold the theft
+    /// that the recovery conflicts with. Without the theft this distress can
+    /// not be verified. The node was not changed and nothing is claimed.
+    RecoveryAlreadyHeld { recovery_txid: Txid },
     /// The node refused the recovery, so nothing is owed.
     BroadcastFailed { recovery_txid: Txid, error: String },
+    /// The broadcast gave an error, and the node did not say whether it holds
+    /// the recovery. The recovery keeps its priority, because the node may
+    /// need it. Nothing is claimed.
+    BroadcastUnknown {
+        recovery_txid: Txid,
+        error: String,
+        lookup_error: String,
+    },
     /// The node holds the recovery.
     Accepted {
         recovery_txid: Txid,
@@ -57,7 +76,8 @@ pub enum Outcome {
 }
 
 /// Handles one distress message. An error means that the node could not answer
-/// a question or set the priority. The recovery was then not broadcast.
+/// a question, never got the theft, or did not set the priority. The recovery
+/// was then not broadcast.
 pub async fn handle_distress(
     rpc: &dyn NodeRpc,
     config: &MinerConfig,
@@ -83,12 +103,17 @@ async fn respond(
     distress: &DistressEnvelope,
     evidence: &mut EvidenceLog,
 ) -> Result<Outcome, RpcError> {
-    let recovery = match check_distress(rpc, config, snapshot, distress).await {
+    let recovery = match check_distress(rpc, config, snapshot, distress, evidence).await {
         Ok(recovery) => recovery,
         Err(NotArmed::Rejected(verdict)) => {
             let detail = json!({ "verdict": format!("{verdict:?}") });
             record_event(evidence, "distress.rejected", detail);
             return Ok(Outcome::Rejected(verdict));
+        }
+        Err(NotArmed::RecoveryAlreadyHeld(recovery_txid)) => {
+            let detail = json!({ "txid": recovery_txid.to_string() });
+            record_event(evidence, "recovery.already_held", detail);
+            return Ok(Outcome::RecoveryAlreadyHeld { recovery_txid });
         }
         Err(NotArmed::Unanswered(error)) => return Err(error),
     };
@@ -107,18 +132,38 @@ async fn respond(
 
     if let Err(error) = send_raw_transaction(rpc, &recovery.tx).await {
         let error = error.to_string();
-        let in_mempool = matches!(mempool_fee(rpc, &txid).await, Ok(Some(_)));
+        let in_mempool = mempool_fee(rpc, &txid).await.map(|fee| fee.is_some());
         record_event(
             evidence,
             "recovery.broadcast_error",
-            json!({ "txid": txid_hex, "error": error, "in_mempool": in_mempool }),
+            json!({ "txid": txid_hex, "error": error, "in_mempool": in_mempool.as_ref().ok() }),
         );
-        if !in_mempool {
-            withdraw_priority(rpc, &txid, delta, evidence).await;
-            return Ok(Outcome::BroadcastFailed {
-                recovery_txid: txid,
-                error,
-            });
+        match in_mempool {
+            Ok(true) => {}
+            Ok(false) => {
+                withdraw_priority(rpc, &txid, delta, evidence).await;
+                return Ok(Outcome::BroadcastFailed {
+                    recovery_txid: txid,
+                    error,
+                });
+            }
+            Err(lookup_error) => {
+                let lookup_error = lookup_error.to_string();
+                record_event(
+                    evidence,
+                    "recovery.broadcast_unknown",
+                    json!({
+                        "txid": txid_hex,
+                        "lookup_error": lookup_error,
+                        "priority_kept_sats": delta,
+                    }),
+                );
+                return Ok(Outcome::BroadcastUnknown {
+                    recovery_txid: txid,
+                    error,
+                    lookup_error,
+                });
+            }
         }
     }
     record_event(
@@ -174,6 +219,7 @@ struct ArmedRecovery<'a> {
 
 enum NotArmed {
     Rejected(TriggerVerdict),
+    RecoveryAlreadyHeld(Txid),
     Unanswered(RpcError),
 }
 
@@ -195,6 +241,7 @@ async fn check_distress<'a>(
     config: &MinerConfig,
     snapshot: &'a RegistrySnapshot,
     distress: &DistressEnvelope,
+    evidence: &mut EvidenceLog,
 ) -> Result<ArmedRecovery<'a>, NotArmed> {
     // The trigger repeats these checks. They come first here so that a message
     // no member signed can not make the node do any work.
@@ -214,7 +261,8 @@ async fn check_distress<'a>(
         let txid: Txid = txid_hex.parse().map_err(|_| {
             TriggerVerdict::DistressInvalid(SigningError::BadTxid(txid_hex.clone()))
         })?;
-        offending_txs.push(get_transaction(rpc, &txid).await?);
+        offending_txs
+            .push(wait_for_offending_tx(rpc, config, &txid, &tx.compute_txid(), evidence).await?);
     }
     let mut prevouts = HashMap::with_capacity(tx.input.len());
     for txin in &tx.input {
@@ -246,6 +294,38 @@ async fn check_distress<'a>(
         fee_sats,
         feerate_sats_per_vb,
     })
+}
+
+/// Reads a transaction that the distress names, and waits a bounded time for
+/// one that the node does not know yet. Stops at once if the node already holds
+/// the recovery, because then the theft can not arrive any more.
+async fn wait_for_offending_tx(
+    rpc: &dyn NodeRpc,
+    config: &MinerConfig,
+    txid: &Txid,
+    recovery_txid: &Txid,
+    evidence: &mut EvidenceLog,
+) -> Result<Transaction, NotArmed> {
+    let mut check = 1;
+    loop {
+        let error = match get_transaction(rpc, txid).await {
+            Ok(tx) => return Ok(tx),
+            Err(error) if error.is_unknown_transaction() => error,
+            Err(error) => return Err(error.into()),
+        };
+        if mempool_fee(rpc, recovery_txid).await?.is_some() {
+            return Err(NotArmed::RecoveryAlreadyHeld(*recovery_txid));
+        }
+        if check >= config.offending_tx_checks {
+            return Err(error.into());
+        }
+        if check == 1 {
+            let detail = json!({ "txid": txid.to_string(), "error": error.to_string() });
+            record_event(evidence, "theft.awaited", detail);
+        }
+        check += 1;
+        tokio::time::sleep(config.offending_tx_check_interval).await;
+    }
 }
 
 /// Takes back the priority of a recovery that the node refused. The node would
@@ -295,6 +375,8 @@ mod tests {
 
     const DELTA_SATS: u32 = 1_000_000;
 
+    const NOT_IN_MEMPOOL: &str = "No such mempool transaction";
+
     /// What the miner asks before it acts on the usual case.
     const QUESTIONS: [&str; 5] = [
         "getrawtransaction",
@@ -341,6 +423,8 @@ mod tests {
             authorized: case.authorized.clone(),
             priority_delta_sats: DELTA_SATS,
             altruist: false,
+            offending_tx_checks: OFFENDING_TX_CHECKS,
+            offending_tx_check_interval: Duration::ZERO,
             template_check_interval: Duration::ZERO,
         };
         let mut evidence = EvidenceLog::new();
@@ -466,13 +550,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_offending_transaction_is_an_error() {
+    async fn late_offending_transaction_is_waited_for() {
         let case = TriggerCase::armed();
-        let node = node(&case).refuse("getrawtransaction", -5, "No such mempool transaction");
-        let (result, evidence) = handle(&case, &node).await;
+        let late = |misses| {
+            node(&case)
+                .refuse("getmempoolentry", -5, "Transaction not in mempool")
+                .refuse_first(misses, "getrawtransaction", -5, NOT_IN_MEMPOOL)
+        };
+
+        let (result, evidence) = handle(&case, &late(OFFENDING_TX_CHECKS - 1)).await;
+        assert!(matches!(
+            result.expect("arrived"),
+            Outcome::Accepted { claim, .. } if claim == expected_claim()
+        ));
+        // One entry, however long the wait was.
+        assert_eq!(kinds(&evidence)[..2], ["theft.awaited", "priority.set"]);
+
+        let never = late(u32::MAX);
+        let (result, evidence) = handle(&case, &never).await;
         assert!(matches!(result, Err(RpcError::Rpc { code: -5, .. })));
+        let looks = never
+            .methods()
+            .iter()
+            .filter(|method| *method == "getrawtransaction")
+            .count();
+        assert_eq!(looks, 10);
+        assert!(!never.methods().contains(&"prioritisetransaction".into()));
+        assert_eq!(kinds(&evidence), ["theft.awaited", "distress.failed"]);
+    }
+
+    #[tokio::test]
+    async fn other_failure_to_read_the_theft_is_not_waited_for() {
+        let case = TriggerCase::armed();
+        let node = node(&case).refuse("getrawtransaction", -28, "Loading block index");
+        let (result, evidence) = handle(&case, &node).await;
+        assert!(matches!(result, Err(RpcError::Rpc { code: -28, .. })));
         assert_eq!(node.methods(), ["getrawtransaction"]);
         assert_eq!(kinds(&evidence), ["distress.failed"]);
+    }
+
+    /// Once a recovery has replaced the theft, for example one that another
+    /// miner sent, the node can not show the theft any more.
+    #[tokio::test]
+    async fn recovery_already_in_the_mempool_is_reported_without_a_claim() {
+        let case = TriggerCase::armed();
+        let node = node(&case)
+            .refuse("getrawtransaction", -5, NOT_IN_MEMPOOL)
+            .answer("getmempoolentry", json!({ "fees": { "base": 0.02 } }));
+        let (result, evidence) = handle(&case, &node).await;
+
+        assert_eq!(
+            result.expect("handled"),
+            Outcome::RecoveryAlreadyHeld {
+                recovery_txid: recovery().compute_txid(),
+            }
+        );
+        assert_eq!(node.methods(), ["getrawtransaction", "getmempoolentry"]);
+        assert_eq!(
+            node.calls()[1].1,
+            json!([recovery().compute_txid().to_string()])
+        );
+        assert_eq!(kinds(&evidence), ["recovery.already_held"]);
     }
 
     #[tokio::test]
@@ -521,10 +659,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recovery_already_in_the_mempool_counts_as_accepted() {
+    async fn broadcast_whose_answer_was_lost_counts_if_the_node_holds_the_recovery() {
         let case = TriggerCase::armed();
         let node = node(&case)
-            .refuse("sendrawtransaction", -27, "already in mempool")
+            .lose_answer("sendrawtransaction")
             .answer("getmempoolentry", json!({ "fees": { "base": 0.02 } }));
         let (result, evidence) = handle(&case, &node).await;
         assert!(matches!(
@@ -534,6 +672,39 @@ mod tests {
         assert_eq!(
             detail(&evidence, "recovery.broadcast_error")["in_mempool"],
             true
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_broadcast_result_keeps_the_priority_and_makes_no_claim() {
+        let case = TriggerCase::armed();
+        let node = node(&case)
+            .lose_answer("sendrawtransaction")
+            .lose_answer("getmempoolentry");
+        let (result, evidence) = handle(&case, &node).await;
+
+        assert!(matches!(
+            result.expect("handled"),
+            Outcome::BroadcastUnknown { recovery_txid, .. }
+                if recovery_txid == recovery().compute_txid()
+        ));
+        let priority_calls = node
+            .methods()
+            .iter()
+            .filter(|method| *method == "prioritisetransaction")
+            .count();
+        assert_eq!(priority_calls, 1);
+        assert_eq!(
+            kinds(&evidence),
+            [
+                "priority.set",
+                "recovery.broadcast_error",
+                "recovery.broadcast_unknown"
+            ]
+        );
+        assert_eq!(
+            detail(&evidence, "recovery.broadcast_error")["in_mempool"],
+            Value::Null
         );
     }
 
