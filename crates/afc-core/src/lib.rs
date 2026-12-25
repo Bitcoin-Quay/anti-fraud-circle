@@ -8,14 +8,12 @@ pub mod params;
 pub mod registry;
 pub mod trigger;
 
-pub use claim::{compute_claim, ClaimBreakdown};
+pub use claim::{ClaimBreakdown, compute_claim};
 pub use distress::DistressEnvelope;
 pub use evidence::{EvidenceEvent, EvidenceLog};
 pub use identity::{IdentityError, MemberIdentity};
 pub use manifest::AuthorizedSpendManifest;
 pub use network::{CircleNetwork, NetworkError};
-pub use params::{load_params_toml, CircleParams};
-pub use registry::{
-    destination_change_allowed, OutpointRef, RegistrationRecord, RegistrySnapshot,
-};
-pub use trigger::{evaluate_trigger, normal_fee_estimate, TriggerVerdict};
+pub use params::{CircleParams, load_params_toml};
+pub use registry::{OutpointRef, RegistrationRecord, RegistrySnapshot, destination_change_allowed};
+pub use trigger::{TriggerVerdict, evaluate_trigger, normal_fee_estimate};

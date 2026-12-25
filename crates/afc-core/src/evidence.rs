@@ -18,12 +18,16 @@ pub struct EvidenceLog {
 
 impl EvidenceLog {
     pub fn new() -> Self {
-        Self {
-            events: Vec::new(),
-        }
+        Self { events: Vec::new() }
     }
 
-    pub fn append(&mut self, at: &str, actor: &str, kind: &str, detail: serde_json::Value) -> &EvidenceEvent {
+    pub fn append(
+        &mut self,
+        at: &str,
+        actor: &str,
+        kind: &str,
+        detail: serde_json::Value,
+    ) -> &EvidenceEvent {
         let seq = u64::try_from(self.events.len()).unwrap_or(u64::MAX) + 1;
         let prev = self
             .events
