@@ -10,11 +10,12 @@ Open-source, **100% opt-in** coordination for registered institutions and Circle
 |-------|------|
 | `afc-core` | Protocol types, trigger rules, claim math, evidence chain |
 | `afc-node` | Bitcoin Core–compatible JSON-RPC client and mempool watcher |
-| `afc-transport` | Distress transport (in-memory tests, Nostr relay in harness) |
+| `afc-transport` | Distress transport (in memory only; the Nostr relay client is a stub) |
 | `afc-watch` | Institution sidecar |
 | `afc-miner` | Miner / pool sidecar |
 | `afc-cli` | Registry and evidence utilities |
 | `mock-custody` | **Test only** — builds pre-signed recovery ladders |
+| `regtest-drill` | **Test only** — runs the priority spike and drill 1 on a regtest node |
 
 ## Quick start
 
@@ -27,8 +28,8 @@ cargo run -p afc-cli -- help
 Regtest harness (requires Docker):
 
 ```bash
-cd harness && docker compose up -d
-./scripts/run-scenarios.sh
+docker compose -f harness/docker-compose.yml up -d bitcoind-circle
+./harness/scripts/run-scenarios.sh
 ```
 
 See [docs/TESTING.md](docs/TESTING.md) and [docs/PRE_ALPHA_ROUND1.md](docs/PRE_ALPHA_ROUND1.md).

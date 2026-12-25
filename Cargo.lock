@@ -37,8 +37,8 @@ dependencies = [
  "afc-core",
  "afc-node",
  "afc-transport",
+ "bitcoin",
  "clap",
- "serde",
  "serde_json",
  "tokio",
  "tracing",
@@ -80,7 +80,10 @@ dependencies = [
  "afc-core",
  "afc-node",
  "afc-transport",
+ "async-trait",
+ "bitcoin",
  "clap",
+ "secp256k1",
  "serde",
  "serde_json",
  "tokio",
@@ -850,9 +853,14 @@ dependencies = [
 name = "mock-custody"
 version = "0.1.0"
 dependencies = [
+ "afc-core",
+ "afc-node",
+ "bitcoin",
  "clap",
+ "secp256k1",
  "serde",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -1058,6 +1066,21 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "regtest-drill"
+version = "0.1.0"
+dependencies = [
+ "afc-core",
+ "afc-miner",
+ "afc-node",
+ "async-trait",
+ "bitcoin",
+ "clap",
+ "mock-custody",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "reqwest"

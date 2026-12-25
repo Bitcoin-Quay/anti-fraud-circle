@@ -1,151 +1,179 @@
 //! In-process scenario checks for CI (docker integration optional).
+//!
+//! Every object and transaction is signed with real test keys.
+
+use afc_core::test_support::{
+    MEMBER, RECOVERY, THIEF, TriggerCase, coin, pay, recovery, secret_key, signed_spend, theft,
+};
+use afc_core::{
+    CircleNetwork, CircleParams, NetworkError, SigningError, TriggerVerdict, compute_claim,
+    destination_change_allowed,
+};
 
 fn main() {
-    let failures = run_scenarios();
-    if failures.is_empty() {
-        println!("scenario-runner: all {} scenarios OK", 8);
-    } else {
-        eprintln!("scenario-runner: {} failed", failures.len());
-        for f in &failures {
-            eprintln!("  - {f}");
+    let results = run_scenarios();
+    let mut failed = 0;
+    for (name, passed) in &results {
+        if *passed {
+            println!("OK: {name}");
+        } else {
+            eprintln!("FAILED: {name}");
+            failed += 1;
         }
+    }
+    if failed > 0 {
+        eprintln!(
+            "scenario-runner: {failed} of {} scenarios failed",
+            results.len()
+        );
         std::process::exit(1);
     }
+    println!("scenario-runner: all {} scenarios OK", results.len());
 }
 
-fn run_scenarios() -> Vec<String> {
-    let mut fail = Vec::new();
-    macro_rules! check {
-        ($name:expr, $cond:expr) => {
-            if $cond {
-                println!("OK: {}", $name);
-            } else {
-                fail.push($name.to_string());
-            }
-        };
-    }
+fn run_scenarios() -> Vec<(&'static str, bool)> {
+    let mut results = trigger_scenarios();
+    results.extend(policy_scenarios());
+    results
+}
 
-    use afc_core::*;
+fn trigger_scenarios() -> Vec<(&'static str, bool)> {
+    let armed = TriggerCase::armed();
 
-    let params = CircleParams::default();
-    let mut snap = RegistrySnapshot {
-        snapshot_id: "snap-1".into(),
-        chain_height: 200,
-        records: vec![RegistrationRecord {
-            record_id: "rec-1".into(),
-            member: MemberIdentity {
-                pubkey_xonly_hex: "00".repeat(32),
-            },
-            outpoints: vec![OutpointRef {
-                txid_hex: "aa".repeat(32),
-                vout: 0,
-            }],
-            recovery_address: "bcrt1qrecovery".into(),
-            effective_height: 100,
-            signed_at: "2026-01-01".into(),
-            signature_hex: "00".into(),
-        }],
-        content_hash_hex: RegistrySnapshot::compute_content_hash(&[]),
-        steward_pubkey_xonly_hex: "11".repeat(32),
-        steward_signature_hex: "11".into(),
-    };
-    snap.content_hash_hex = RegistrySnapshot::compute_content_hash(&snap.records);
+    let mut authorized = TriggerCase::armed();
+    let own_txid = authorized.distress.offending_txids_hex[0].clone();
+    authorized.authorized.txids_hex.insert(own_txid);
 
-    let distress = DistressEnvelope {
-        protocol_version: 1,
-        registry_snapshot_id: snap.snapshot_id.clone(),
-        registration_record_id: "rec-1".into(),
-        offending_txids_hex: vec!["bb".repeat(32)],
-        recovery_tx_hex: "0100000001".into(),
-        first_seen_height: 200,
-        institution_signature_hex: "sig".into(),
-    };
+    let mut forged = TriggerCase::armed();
+    forged.distress.sign(&secret_key(THIEF));
 
-    check!(
-        "recovery_trigger_armed",
-        matches!(
-            evaluate_trigger(&snap, &distress, 200, 2_000_000, 5, 250, &params, None),
-            TriggerVerdict::Armed
-        )
+    // The member registered the same coins on signet, and someone resends the
+    // regtest distress there: first as it was, then relabelled.
+    let mut replayed = TriggerCase::armed();
+    replayed.move_registry_to_signet();
+    let mut relabelled = TriggerCase::armed();
+    relabelled.move_registry_to_signet();
+    relabelled.distress.network = CircleNetwork::Signet;
+
+    let mut unregistered = TriggerCase::armed();
+    unregistered.distress.registration_record_id = "missing".into();
+    unregistered.distress.sign(&secret_key(MEMBER));
+
+    // Coin 9 is nobody's registered coin.
+    let unrelated = TriggerCase::with_txs(
+        &signed_spend(&[coin(9)], vec![pay(THIEF, 9_999_000)]),
+        &recovery(),
     );
 
-    check!(
-        "authorized_spend_ignored",
-        matches!(
-            evaluate_trigger(
-                &snap,
-                &distress,
-                200,
-                2_000_000,
-                5,
-                250,
-                &params,
-                Some(&distress.offending_txids_hex[0])
+    let redirected = TriggerCase::with_txs(
+        &theft(),
+        &signed_spend(&[coin(0)], vec![pay(THIEF, 8_000_000)]),
+    );
+
+    let mut too_young = TriggerCase::armed();
+    too_young.spend_height = 102;
+
+    let low_fee = TriggerCase::with_txs(
+        &theft(),
+        &signed_spend(&[coin(0)], vec![pay(RECOVERY, 9_999_000)]),
+    );
+
+    vec![
+        (
+            "recovery_trigger_armed",
+            armed.evaluate() == TriggerVerdict::Armed,
+        ),
+        (
+            "authorized_spend_ignored",
+            authorized.evaluate() == TriggerVerdict::AuthorizedSpend,
+        ),
+        (
+            "forged_distress",
+            matches!(
+                forged.evaluate(),
+                TriggerVerdict::DistressInvalid(SigningError::Signature(_))
             ),
-            TriggerVerdict::UnauthorizedIgnored
-        )
-    );
-
-    check!(
-        "forged_unregistered",
-        matches!(
-            evaluate_trigger(
-                &snap,
-                &DistressEnvelope {
-                    registration_record_id: "missing".into(),
-                    ..distress.clone()
+        ),
+        (
+            "replayed_on_another_network",
+            replayed.evaluate()
+                == TriggerVerdict::WrongNetwork {
+                    expected: CircleNetwork::Signet,
+                    found: CircleNetwork::Regtest,
                 },
-                200,
-                2_000_000,
-                5,
-                250,
-                &params,
-                None
+        ),
+        (
+            "replayed_with_network_relabelled",
+            matches!(
+                relabelled.evaluate(),
+                TriggerVerdict::DistressInvalid(SigningError::Signature(_))
             ),
-            TriggerVerdict::NotRegistered
-        )
-    );
+        ),
+        (
+            "unregistered",
+            unregistered.evaluate() == TriggerVerdict::NotRegistered,
+        ),
+        (
+            "unrelated_transaction",
+            unrelated.evaluate() == TriggerVerdict::NoRegisteredOutpointSpent,
+        ),
+        (
+            "redirected_recovery",
+            redirected.evaluate() == TriggerVerdict::RecoveryPaysElsewhere { output_index: 0 },
+        ),
+        (
+            "registration_too_young",
+            matches!(
+                too_young.evaluate(),
+                TriggerVerdict::RegistrationTooYoung { .. }
+            ),
+        ),
+        (
+            "fee_not_anomalous",
+            matches!(
+                low_fee.evaluate(),
+                TriggerVerdict::FeeNotAnomalous {
+                    fee_sats: 1_000,
+                    ..
+                }
+            ),
+        ),
+    ]
+}
 
-    check!(
-        "registration_too_young",
-        matches!(
-            evaluate_trigger(&snap, &distress, 102, 2_000_000, 5, 250, &params, None),
-            TriggerVerdict::RegistrationTooYoung { .. }
-        )
-    );
-
-    check!(
-        "fee_not_anomalous",
-        matches!(
-            evaluate_trigger(&snap, &distress, 200, 100, 5, 250, &params, None),
-            TriggerVerdict::FeeNotAnomalous { .. }
-        )
-    );
-
-    check!(
-        "destination_delay",
-        destination_change_allowed(100, 244, params.destination_change_delay)
-    );
-
+fn policy_scenarios() -> Vec<(&'static str, bool)> {
+    let params = CircleParams::default();
     let claim = compute_claim(1_000_000, 500, 200, &params, false);
-    check!(
-        "refund_psbt_math",
-        claim.return_to_institution_sats <= claim.fee_received_sats
-    );
+    let altruist = compute_claim(1_000_000, 500, 200, &params, true);
 
-    let alt = compute_claim(1_000_000, 500, 200, &params, true);
-    check!(
-        "altruist_higher_return",
-        alt.return_to_institution_sats >= claim.return_to_institution_sats
-    );
+    vec![
+        (
+            "destination_delay",
+            destination_change_allowed(100, 244, params.destination_change_delay),
+        ),
+        (
+            "refund_psbt_math",
+            claim.return_to_institution_sats <= claim.fee_received_sats,
+        ),
+        (
+            "altruist_higher_return",
+            altruist.return_to_institution_sats >= claim.return_to_institution_sats,
+        ),
+        (
+            "mainnet_refused",
+            CircleNetwork::parse("mainnet") == Err(NetworkError::MainnetRefused),
+        ),
+    ]
+}
 
-    check!(
-        "mainnet_refused",
-        matches!(
-            CircleNetwork::parse("mainnet"),
-            Err(NetworkError::MainnetRefused)
-        )
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    fail
+    #[test]
+    fn every_scenario_passes() {
+        for (name, passed) in run_scenarios() {
+            assert!(passed, "{name}");
+        }
+    }
 }

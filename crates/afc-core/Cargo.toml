@@ -7,6 +7,10 @@ license = { workspace = true }
 description = "Anti-Fraud Circle protocol types and rules"
 publish = false
 
+[features]
+# Builders with publicly known keys, for tests and the scenario runner.
+test-support = []
+
 [dependencies]
 bitcoin = { workspace = true }
 hex = { workspace = true }

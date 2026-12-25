@@ -1,7 +1,7 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use afc_core::{EvidenceLog, MemberIdentity, RegistrySnapshot};
+use afc_core::{EvidenceLog, MemberIdentity, RegistrySnapshot, create_secret_file};
 use clap::{Parser, Subcommand};
 use rand::thread_rng;
 use secp256k1::SecretKey;
@@ -17,6 +17,8 @@ struct Cli {
 enum Commands {
     /// Generate a member identity key (BIP340); **test / steward use only**
     Keygen {
+        /// Where to write the secret key. The file must not exist yet. Git
+        /// ignores names that end in `.key` in this repository.
         #[arg(long)]
         out: PathBuf,
     },
@@ -36,15 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Keygen { out } => {
-            let key = SecretKey::new(&mut thread_rng());
-            let id = MemberIdentity::from_secret(&key);
-            fs::write(
-                &out,
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "secret_hex": hex::encode(key.secret_bytes()),
-                    "member": id,
-                }))?,
-            )?;
+            keygen(&out)?;
             println!("wrote {}", out.display());
         }
         Commands::SnapshotHash { snapshot } => {
@@ -62,5 +56,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
     }
+    Ok(())
+}
+
+fn keygen(out: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let key = SecretKey::new(&mut thread_rng());
+    let id = MemberIdentity::from_secret(&key);
+    let text = serde_json::to_string_pretty(&serde_json::json!({
+        "secret_hex": hex::encode(key.secret_bytes()),
+        "member": id,
+    }))?;
+    create_secret_file(out, &text)?;
     Ok(())
 }

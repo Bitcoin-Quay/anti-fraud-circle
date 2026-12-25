@@ -17,6 +17,14 @@ impl CircleNetwork {
         }
     }
 
+    /// Name used in JSON and in signed bytes.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Regtest => "regtest",
+            Self::Signet => "signet",
+        }
+    }
+
     pub fn assert_pre_alpha(self) -> Result<(), NetworkError> {
         match self {
             CircleNetwork::Regtest | CircleNetwork::Signet => Ok(()),
@@ -35,6 +43,17 @@ pub enum NetworkError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_matches_json_and_parse() {
+        for network in [CircleNetwork::Regtest, CircleNetwork::Signet] {
+            assert_eq!(
+                serde_json::to_value(network).expect("serializes"),
+                network.as_str()
+            );
+            assert_eq!(CircleNetwork::parse(network.as_str()), Ok(network));
+        }
+    }
 
     #[test]
     fn mainnet_refused() {

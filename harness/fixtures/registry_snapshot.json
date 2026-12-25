@@ -1,18 +1,27 @@
 {
+  "network": "regtest",
   "snapshot_id": "prealpha-1",
   "chain_height": 250,
   "records": [
     {
+      "network": "regtest",
       "record_id": "cu-demo-1",
-      "member": { "pubkey_xonly_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
-      "outpoints": [{ "txid_hex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "vout": 0 }],
-      "recovery_address": "bcrt1qdemorecovery",
+      "member": {
+        "pubkey_xonly_hex": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
+      },
+      "outpoints": [
+        {
+          "txid_hex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "vout": 0
+        }
+      ],
+      "recovery_address": "bcrt1q3zxmh4ue370cp48c9d8eeek43qhnzzhvquj2zm",
       "effective_height": 100,
       "signed_at": "2026-11-28T00:00:00Z",
-      "signature_hex": "demo"
+      "signature_hex": "5b99b47dc4e3b94758ca3f3ba3a9ef0a3cc083b20c63ab46a5049cf6eb5559c2324177d5b0c795f8b881f2aff17a6b0b3cc1495939a14cf197267ef390bddce5"
     }
   ],
-  "content_hash_hex": "pending",
-  "steward_pubkey_xonly_hex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-  "steward_signature_hex": "demo"
+  "content_hash_hex": "11a9136148e6b89961b2961f4039122722677f1e949a79a1f9fd5d222dbafadb",
+  "steward_pubkey_xonly_hex": "4d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+  "steward_signature_hex": "70c6e5fd472d604aed758b108757ca770b405e414fdd298d2a79b12928495a1d6730934088ac9faaa0d79456ea82ef09f60517c9edfa6a49e0577c2fded5560b"
 }
